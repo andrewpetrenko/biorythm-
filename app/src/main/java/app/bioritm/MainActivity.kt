@@ -62,6 +62,11 @@ class MainActivity : Activity() {
     private var pendingWake = false
     private var pendingFree = false
 
+    // Часы через Health Connect
+    private var hcAvailable = false
+    private var hcConnected = false
+    private var hcSyncing = false
+
     // Плеер клипов храпа
     private var player: android.media.MediaPlayer? = null
     private var playerTick: Runnable? = null
@@ -141,6 +146,48 @@ class MainActivity : Activity() {
         }
         if (!RingService.isRinging && !SleepTrackService.running) Notifs.showStatus(this)
         route()
+        checkHealth(force = false)
+    }
+
+    private fun bg(work: () -> Unit, ui: () -> Unit) {
+        Thread {
+            try { work() } catch (_: Exception) {}
+            runOnUiThread { if (!isDestroyed) ui() }
+        }.start()
+    }
+
+    /** Проверить подключение часов и подтянуть свежие ночи из Health Connect. */
+    private fun checkHealth(force: Boolean) {
+        if (hcSyncing) return
+        hcSyncing = true
+        var changed = false
+        bg({
+            hcAvailable = HealthLink.available(this)
+            hcConnected = hcAvailable && HealthLink.connected(this)
+            if (hcConnected && (force || System.currentTimeMillis() - prefs.lastHcSync > 20 * 60_000L)) {
+                changed = HealthLink.sync(this, 30)
+                prefs.lastHcSync = System.currentTimeMillis()
+            }
+        }) {
+            hcSyncing = false
+            sheetRebuild?.invoke()
+            if (changed || force) when (current) {
+                Screen.STATS, Screen.NIGHT, Screen.MORNING -> rebuildInPlace()
+                else -> {}
+            }
+        }
+    }
+
+    private fun rebuildInPlace() {
+        val s = current ?: return
+        val v = when (s) {
+            Screen.STATS -> buildStats()
+            Screen.NIGHT -> buildNight()
+            Screen.MORNING -> buildMorning()
+            else -> return
+        }
+        stage.removeAllViews()
+        stage.addView(v, FrameLayout.LayoutParams(-1, -1))
     }
 
     override fun onPause() {
@@ -752,6 +799,11 @@ class MainActivity : Activity() {
                 14f, 600, if (sm > 0) D.CORAL else D.SUCCESS), D.lp(-1, -2, dp(10)))
         }
         col.addView(sleepCard, D.lp(-1, -2, dp(20)))
+        History.get(this, prefs.mDismissedAt)?.watch?.let { wd ->
+            col.addView(watchCard(wd), D.lp(-1, -2, dp(12)))
+        } ?: run {
+            if (hcConnected) col.addView(D.text(this, "Данные с часов появятся после синхронизации Mi Fitness — открой его, и они подтянутся сюда.", 12f, 500, D.withAlpha(Color.WHITE, 0.7f)), D.lp(-1, -2, dp(10)))
+        }
 
         // График
         val chartCard = D.vertical(this).apply {
@@ -916,6 +968,22 @@ class MainActivity : Activity() {
     private fun openSettingsSheet() {
         openSheet { p ->
             sheetTitle(p, "Настройки", null)
+            sectionLabel(p, "Часы")
+            p.addView(D.text(this, when {
+                !hcAvailable -> "Фазы сна, пульс и кислород с часов берутся из Health Connect. Его нет на телефоне — установи из Google Play."
+                hcConnected -> "Подключено. Сон, пульс и SpO₂ приходят из Health Connect — туда их пишет Mi Fitness после синхронизации часов."
+                else -> "Фазы сна, пульс и кислород с часов. В Mi Fitness включи передачу данных в Health Connect, затем подключи здесь."
+            }, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+            when {
+                !hcAvailable -> p.addView(D.ghostButton(this, "Установить Health Connect") {
+                    openSettings(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")))
+                }, D.lp(-1, -2, dp(10)))
+                hcConnected -> {
+                    p.addView(D.ghostButton(this, if (hcSyncing) "Обновляю…" else "Обновить данные с часов") { checkHealth(force = true); sheetRebuild?.invoke() }, D.lp(-1, -2, dp(10)))
+                    p.addView(D.ghostButton(this, "Настройки Health Connect") { openSettings(HealthLink.settingsIntent()) }, D.lp(-1, -2, dp(8)))
+                }
+                else -> p.addView(D.primaryButton(this, "Подключить часы") { requestHealth() }, D.lp(-1, dp(52), dp(10)))
+            }
             sectionLabel(p, "Умное окно")
             p.addView(D.text(this, "Телефон на кровати ловит поверхностный сон по движениям. Внутри окна будильник сработает в этот момент — так проснуться легче. Не поймал — разбудит ровно ко времени подъёма.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
             optionRow(p, listOf(0, 10, 20, 30), prefs.windowSetting, { if (it == 0) "Выкл" else "$it мин" }) { v ->
@@ -1120,6 +1188,48 @@ class MainActivity : Activity() {
         grid.addView(r1); grid.addView(r2, D.lp(-1, -2, dp(10)))
         col.addView(grid, D.lp(-1, -2, dp(14))); anim.add(grid)
 
+        // Сигналы
+        val sig = card()
+        cardTitle(sig, "Сигналы", "Подсказки по последней неделе — не диагноз")
+        val signals = Signals.compute(all)
+        if (Stats.inPeriod(all, 7).size < 3) {
+            sig.addView(D.text(this, "Нужно хотя бы 3 ночи за неделю, чтобы делать выводы.", 14f, 500, D.TEXT2), D.lp(-1, -2, dp(10)))
+        } else if (signals.isEmpty()) {
+            sig.addView(D.text(this, "По последней неделе всё ровно — продолжай в том же духе.", 14f, 600, D.SUCCESS), D.lp(-1, -2, dp(10)))
+        } else for (sg in signals) {
+            val row = D.horizontal(this).apply { gravity = Gravity.TOP }
+            val color = when (sg.level) { 2 -> D.DANGER; 1 -> D.GOLD; else -> D.LAVENDER }
+            row.addView(View(this).apply { background = D.solid(this@MainActivity, color, 5f) },
+                LinearLayout.LayoutParams(dp(10), dp(10)).apply { topMargin = dp(5) })
+            val tx = D.vertical(this).apply { setPadding(dp(12), 0, 0, 0) }
+            tx.addView(D.text(this, sg.title, 15f, 700, color))
+            tx.addView(D.text(this, sg.text, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(3)))
+            row.addView(tx, LinearLayout.LayoutParams(0, -2, 1f))
+            sig.addView(row, D.lp(-1, -2, dp(14)))
+        }
+        col.addView(sig, D.lp(-1, -2, dp(12))); anim.add(sig)
+
+        // По часам
+        val watchNights = list.mapNotNull { it.watch }
+        if (watchNights.isNotEmpty()) {
+            val wcard = card()
+            cardTitle(wcard, "По часам")
+            val staged = watchNights.filter { it.hasStages && it.asleepMin > 0 }
+            val row = D.horizontal(this)
+            row.addView(tile("Глубокий сон", if (staged.isNotEmpty()) "${staged.map { it.deepMin * 100.0 / it.asleepMin }.average().toInt()}%" else "—", "в среднем"),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            val hrs = watchNights.map { it.hrAvg }.filter { it > 0 }
+            row.addView(tile("Пульс во сне", if (hrs.isNotEmpty()) "${hrs.average().toInt()}" else "—", "уд/мин в среднем", D.CORAL),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+            wcard.addView(row, D.lp(-1, -2, dp(12)))
+            col.addView(wcard, D.lp(-1, -2, dp(12))); anim.add(wcard)
+        } else if (hcAvailable && !hcConnected) {
+            val hc = card()
+            cardTitle(hc, "Часы", "Фазы сна, пульс и кислород из Mi Fitness")
+            hc.addView(D.ghostButton(this, "Подключить часы") { requestHealth() }, D.lp(-1, -2, dp(10)))
+            col.addView(hc, D.lp(-1, -2, dp(12))); anim.add(hc)
+        }
+
         // Длительность
         val bars = card()
         cardTitle(bars, "Длительность сна", "Нажми на столбик, чтобы открыть ночь")
@@ -1220,7 +1330,7 @@ class MainActivity : Activity() {
                 setOnClickListener { openNight(n.id) }
             }
             val left = D.vertical(this)
-            left.addView(D.text(this, shortDate(n.wakeAt), 15f, 700))
+            left.addView(D.text(this, shortDate(n.wakeAt) + if (n.source == "watch") "  ·  часы" else "", 15f, 700))
             left.addView(D.text(this, "${if (n.bedAt > 0) Fmt.hm(n.bedAt) else "—"} → ${Fmt.hm(n.wakeAt)}", 13f, 500, D.TEXT3), D.lp(-2, -2, dp(2)))
             row.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
             if (n.mood != null) row.addView(View(this).apply { background = D.solid(this@MainActivity, moodTint(n.mood!!), 5f) },
@@ -1282,6 +1392,21 @@ class MainActivity : Activity() {
             if (n.earlyMin > 0) "на ${n.earlyMin} мин раньше" else if (n.windowMin > 0) "до конца окна" else null, D.GOLD),
             LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
         col.addView(tiles, D.lp(-1, -2, dp(16))); anim.add(tiles)
+
+        // С часов
+        val w = n.watch
+        if (w != null) {
+            val wc = watchCard(w)
+            col.addView(wc, D.lp(-1, -2, dp(12))); anim.add(wc)
+        } else if (hcAvailable && !hcConnected) {
+            val hc = card()
+            cardTitle(hc, "Фазы сна и пульс с часов")
+            hc.addView(D.text(this, "Подключи Health Connect — сюда подтянутся данные Mi Fitness.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(6)))
+            hc.addView(D.ghostButton(this, "Подключить часы") { requestHealth() }, D.lp(-1, -2, dp(10)))
+            col.addView(hc, D.lp(-1, -2, dp(12))); anim.add(hc)
+        } else if (hcConnected) {
+            col.addView(D.text(this, "Данных с часов за эту ночь нет. Открой Mi Fitness, чтобы часы синхронизировались.", 12f, 500, D.TEXT3), D.lp(-1, -2, dp(12)))
+        }
 
         // Спокойный / беспокойный
         val phase = card()
@@ -1489,6 +1614,11 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 20) {
+            hcConnected = false
+            checkHealth(force = true)
+            return
+        }
         if (requestCode == 10 && resultCode == RESULT_OK && data != null) {
             val uri: Uri? = data.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
             val isDefault = uri == null || uri == Settings.System.DEFAULT_ALARM_ALERT_URI
@@ -1597,6 +1727,60 @@ class MainActivity : Activity() {
             }
         }
         return frame
+    }
+
+    private fun requestHealth() {
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(HealthLink.requestIntent(this), 20)
+        } catch (e: Exception) {
+            if (!openSettings(HealthLink.settingsIntent())) toast("Не удалось открыть Health Connect")
+        }
+    }
+
+    /** Карточка «С часов»: фазы, пульс, кислород. */
+    private fun watchCard(w: WatchData): View {
+        val c = card()
+        cardTitle(c, "С часов", "Фазы — оценка часов по пульсу и движению")
+        if (w.hasStages) {
+            val hyp = HypnogramView(this)
+            hyp.set(w)
+            c.addView(hyp, D.lp(-1, dp(130), dp(12)))
+            val total = w.asleepMin.coerceAtLeast(1)
+            val row1 = D.horizontal(this)
+            row1.addView(stageTile("Глубокий", w.deepMin, total, HypnogramView.C_DEEP), LinearLayout.LayoutParams(0, -2, 1f))
+            row1.addView(stageTile("Лёгкий", w.lightMin, total, HypnogramView.C_LIGHT), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
+            row1.addView(stageTile("REM", w.remMin, total, HypnogramView.C_REM), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
+            c.addView(row1, D.lp(-1, -2, dp(12)))
+            c.addView(D.text(this, "Пробуждений: ${w.awakenings} · без сна в постели ${Fmt.duration(w.awakeMin)}", 13f, 600, D.TEXT2), D.lp(-1, -2, dp(10)))
+        } else {
+            c.addView(D.text(this, "Часы передали только начало и конец сна, без фаз. Включи в Mi Fitness постоянный пульс и расширенный мониторинг сна.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(10)))
+        }
+        if (w.hrAvg > 0) {
+            c.addView(D.text(this, "Пульс во сне: мин ${w.hrMin} · средний ${w.hrAvg} уд/мин", 14f, 700), D.lp(-1, -2, dp(16)))
+            val hl = HeartLineView(this)
+            hl.set(w.hr, w.start)
+            c.addView(hl, D.lp(-1, dp(90), dp(8)))
+        }
+        val spoAvg = w.spoAvg
+        if (spoAvg != null) {
+            val low = w.spoLow
+            c.addView(D.text(this, "Кислород (SpO₂): средний ${spoAvg.toInt()}% · мин ${w.spoMin?.toInt()}%" +
+                if (low > 0) " · ниже 90%: $low ${Fmt.plural(low, "замер", "замера", "замеров")}" else "",
+                14f, 700, if (low > 0) D.CORAL else Color.WHITE), D.lp(-1, -2, dp(14)))
+        }
+        return c
+    }
+
+    private fun stageTile(label: String, min: Int, total: Int, color: Int): LinearLayout = D.vertical(this).apply {
+        background = D.glass(this@MainActivity, 16f, 0.05f, 0.09f)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        val head = D.horizontal(this@MainActivity)
+        head.addView(View(this@MainActivity).apply { background = D.solid(this@MainActivity, color, 4f) }, LinearLayout.LayoutParams(dp(8), dp(8)))
+        head.addView(D.text(this@MainActivity, label, 12f, 600, D.TEXT2).apply { setPadding(dp(6), 0, 0, 0) })
+        addView(head)
+        addView(D.text(this@MainActivity, Fmt.duration(min), 15f, 700), D.lp(-2, -2, dp(4)))
+        addView(D.text(this@MainActivity, "${Math.round(min * 100.0 / total)}%", 12f, 600, D.TEXT3), D.lp(-2, -2, dp(2)))
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

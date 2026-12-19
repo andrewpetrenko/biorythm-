@@ -21,10 +21,16 @@ class Night(
     var mood: Int?,
     val snore: IntArray = IntArray(0),
     /** Ключ папки с клипами храпа (= начало записи). */
-    val clipKey: Long = 0L
+    val clipKey: Long = 0L,
+    /** "app" — ночь из приложения, "watch" — импортирована с часов. */
+    val source: String = "app"
 ) {
+    /** Данные с часов, если есть. */
+    var watch: WatchData? = null
     val snoreMin: Int get() = Snore.snoreMinutes(snore)
-    val sleptMin: Int get() = if (bedAt > 0 && wakeAt > bedAt) ((wakeAt - bedAt) / 60_000L).toInt() else 0
+    /** Сон: по часам (без пробуждений), если они есть, иначе по приложению. */
+    val sleptMin: Int get() = watch?.asleepMin?.takeIf { it > 0 }
+        ?: if (bedAt > 0 && wakeAt > bedAt) ((wakeAt - bedAt) / 60_000L).toInt() else 0
     val earlyMin: Int get() = if (smart && plannedWake > wakeAt) ((plannedWake - wakeAt) / 60_000L).toInt() else 0
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -34,6 +40,8 @@ class Night(
         if (mood != null) put("mood", mood)
         put("snore", snore.joinToString(","))
         put("clips", clipKey)
+        put("src", source)
+        watch?.let { put("watch", it.toJson()) }
     }
 
     companion object {
@@ -43,8 +51,9 @@ class Night(
             o.optString("min").split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray(),
             if (o.has("mood")) o.optInt("mood") else null,
             o.optString("snore").split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray(),
-            o.optLong("clips")
-        )
+            o.optLong("clips"),
+            o.optString("src", "app")
+        ).also { n -> o.optJSONObject("watch")?.let { n.watch = WatchData.fromJson(it) } }
     }
 }
 
@@ -75,7 +84,10 @@ object History {
 
     fun add(ctx: Context, n: Night) {
         if (n.sleptMin < 30) return // дневная дрёма или ошибка — не засоряем статистику
-        val list = all(ctx).filter { it.id != n.id } + n
+        // Ночь из приложения заменяет импортированную с часов за то же время
+        val list = all(ctx).filter { it.id != n.id &&
+            !(it.source == "watch" && n.source == "app" && HealthLink.overlap(it.bedAt, it.wakeAt, n.bedAt, n.wakeAt) > 60 * 60_000L)
+        } + n
         save(ctx, list)
         // Клипы храпа храним за последние 30 ночей
         val keep = list.sortedByDescending { it.id }.take(30).map { it.clipKey.toString() }.toSet()
@@ -83,6 +95,8 @@ object History {
     }
 
     fun get(ctx: Context, id: Long): Night? = all(ctx).firstOrNull { it.id == id }
+
+    fun update(ctx: Context, n: Night) = save(ctx, all(ctx).filter { it.id != n.id } + n)
 
     fun setMood(ctx: Context, id: Long, mood: Int) {
         val list = all(ctx)

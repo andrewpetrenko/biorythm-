@@ -65,6 +65,7 @@ class Prefs(context: Context) {
     /** Сон без будильника: идёт запись, утром — кнопка «Проснулся». */
     var freeSleep: Boolean get() = bool("freeSleep"); set(v) = put { putBoolean("freeSleep", v) }
     var freeStartAt: Long get() = long("freeStartAt"); set(v) = put { putLong("freeStartAt", v) }
+    var lastHcSync: Long get() = long("lastHcSync"); set(v) = put { putLong("lastHcSync", v) }
     var askedNotif: Boolean get() = bool("askedNotif"); set(v) = put { putBoolean("askedNotif", v) }
 
     fun clearAlarm() = put {

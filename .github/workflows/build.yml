@@ -24,7 +24,18 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Собрать APK
-        run: gradle :app:assembleRelease --no-daemon
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --no-daemon 2>&1 | tee build.log
+
+      - name: Лог ошибки сборки
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -E "^e: |error:|FAILURE|What went wrong" -A 6 build.log | head -200 > build-errors.txt || true
+          gh release delete build-log --yes --cleanup-tag || true
+          gh release create build-log build.log build-errors.txt --prerelease --title "Лог неудачной сборки" --notes "Служебный лог"
 
       - name: Переименовать
         run: cp app/build/outputs/apk/release/app-release.apk Bioritm.apk

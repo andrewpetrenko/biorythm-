@@ -233,3 +233,115 @@ class HypnoStripView(ctx: Context) : View(ctx) {
         c.restore()
     }
 }
+
+// ======================================================================
+// Гипнограмма с часов: бодрствование / REM / лёгкий / глубокий
+// ======================================================================
+class HypnogramView(ctx: Context) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private var w: WatchData? = null
+    private var progress = 0f
+    private val seg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = D.withAlpha(Color.WHITE, 0.06f) }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = D.font(ctx, 600); color = D.TEXT3 }
+    private val r = RectF()
+
+    companion object {
+        val C_AWAKE = Color.parseColor("#FF9F7A")
+        val C_REM = Color.parseColor("#D6A8FF")
+        val C_LIGHT = Color.parseColor("#8E9BFF")
+        val C_DEEP = Color.parseColor("#4E58D6")
+        fun row(t: Int) = when {
+            WatchData.isAwake(t) -> 0
+            t == WatchData.REM -> 1
+            t == WatchData.DEEP -> 3
+            else -> 2
+        }
+        fun color(t: Int) = when (row(t)) { 0 -> C_AWAKE; 1 -> C_REM; 3 -> C_DEEP; else -> C_LIGHT }
+    }
+
+    fun set(data: WatchData) {
+        w = data
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1200; startDelay = 200; interpolator = D.EASE_OUT
+            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val data = w ?: return
+        val left = 58f * d; val right = width - 2f * d
+        val top = 2f * d; val bottom = height - 20f * d
+        val rowH = (bottom - top) / 4f
+        txt.textSize = 11f * d
+        txt.textAlign = Paint.Align.LEFT
+        listOf("Бодр.", "REM", "Лёгкий", "Глубокий").forEachIndexed { i, s ->
+            val y = top + rowH * (i + 0.5f)
+            c.drawLine(left, y, right, y, grid)
+            c.drawText(s, 0f, y + 4f * d, txt)
+        }
+        val span = (data.end - data.start).toFloat().coerceAtLeast(1f)
+        val limit = left + (right - left) * progress
+        for (st in data.stages) {
+            val x1 = left + (right - left) * ((st.s - data.start) / span)
+            val x2 = min(limit, left + (right - left) * ((st.e - data.start) / span))
+            if (x2 <= x1) continue
+            val row = row(st.t)
+            val cy = top + rowH * (row + 0.5f)
+            seg.color = color(st.t)
+            r.set(x1, cy - rowH * 0.32f, max(x2, x1 + 2f * d), cy + rowH * 0.32f)
+            c.drawRoundRect(r, 3f * d, 3f * d, seg)
+        }
+        txt.textAlign = Paint.Align.LEFT
+        c.drawText(Fmt.hm(data.start), left, height - 4f * d, txt)
+        txt.textAlign = Paint.Align.RIGHT
+        c.drawText(Fmt.hm(data.end), right, height - 4f * d, txt)
+    }
+}
+
+// ======================================================================
+// Пульс за ночь
+// ======================================================================
+class HeartLineView(ctx: Context) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private var hr = IntArray(0)
+    private var start = 0L
+    private var progress = 0f
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f * d; color = D.CORAL; strokeJoin = Paint.Join.ROUND }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = D.font(ctx, 600); color = D.TEXT3 }
+
+    fun set(series: IntArray, startAt: Long) {
+        hr = series; start = startAt
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1100; startDelay = 250; interpolator = D.EASE_OUT
+            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val vals = hr.filter { it > 0 }
+        if (vals.size < 3) return
+        val left = 30f * d; val right = width - 2f * d
+        val top = 6f * d; val bottom = height - 20f * d
+        val lo = vals.minOrNull()!! - 3; val hi = vals.maxOrNull()!! + 3
+        val path = android.graphics.Path()
+        var started = false
+        for (i in hr.indices) {
+            if (hr[i] <= 0) continue
+            val x = left + (right - left) * i / max(1, hr.size - 1).toFloat()
+            if (x > left + (right - left) * progress) break
+            val y = bottom - (bottom - top) * (hr[i] - lo) / (hi - lo).toFloat()
+            if (!started) { path.moveTo(x, y); started = true } else path.lineTo(x, y)
+        }
+        c.drawPath(path, line)
+        txt.textSize = 11f * d
+        txt.textAlign = Paint.Align.LEFT
+        c.drawText("$hi", 0f, top + 10f * d, txt)
+        c.drawText("$lo", 0f, bottom, txt)
+        c.drawText(Fmt.hm(start), left, height - 4f * d, txt)
+        txt.textAlign = Paint.Align.RIGHT
+        c.drawText(Fmt.hm(start + (hr.size - 1) * 300_000L), right, height - 4f * d, txt)
+    }
+}
