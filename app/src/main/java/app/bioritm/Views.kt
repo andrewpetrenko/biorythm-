@@ -379,8 +379,9 @@ class WakeDialView(ctx: Context) : View(ctx) {
         c.drawText(topLabel, cx, cy - 40f * d, center)
         center.letterSpacing = 0f
         center.typeface = D.font(context, 300)
-        center.textSize = 52f * d
-        val maxW = r * 1.3f
+        center.textSize = 46f * d
+        // Не заходим на подписи 18 и 06: ширина — внутри круга подписей с запасом
+        val maxW = 2f * (lr - 22f * d)
         val tw = center.measureText(bigLabel)
         if (tw > maxW) center.textSize = center.textSize * maxW / tw
         center.color = Color.WHITE

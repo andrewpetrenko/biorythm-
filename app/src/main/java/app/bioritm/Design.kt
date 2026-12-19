@@ -116,7 +116,6 @@ object D {
         setTextColor(INK)
         gravity = Gravity.CENTER
         background = gradientPill(ctx, LAVENDER, GOLD, 30f)
-        elevation = dp(ctx, 8f)
         pressable(this)
         setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK); onClick() }
     }

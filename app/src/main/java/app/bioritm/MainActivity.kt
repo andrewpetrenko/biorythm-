@@ -384,12 +384,12 @@ class MainActivity : Activity() {
 
         // Отбой и подъём — крупно
         val times = D.horizontal(this)
-        val bedTile = timeTile(IconView.Kind.MOON_SMALL, D.LAVENDER)
-        val wakeTile = timeTile(IconView.Kind.SUN, D.GOLD)
+        val bedTile = timeTile(IconView.Kind.MOON_SMALL, D.LAVENDER, "Отбой")
+        val wakeTile = timeTile(IconView.Kind.SUN, D.GOLD, "Подъём")
         bedLabel = bedTile.second; bedValue = bedTile.third
         wakeLabel = wakeTile.second; wakeValue = wakeTile.third
-        times.addView(bedTile.first, LinearLayout.LayoutParams(0, -2, 1f))
-        times.addView(wakeTile.first, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        times.addView(bedTile.first, LinearLayout.LayoutParams(0, -1, 1f))
+        times.addView(wakeTile.first, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10) })
         col.addView(times, D.lp(-1, -2, dp(6)))
 
         val chipsTitle = D.text(this, "ВРЕМЯ СНА", 11f, 800, D.TEXT2).apply { letterSpacing = 0.16f }
@@ -425,7 +425,7 @@ class MainActivity : Activity() {
     }
 
     /** Плитка «Отбой / Подъём»: иконка, подпись, крупное время. */
-    private fun timeTile(icon: IconView.Kind, color: Int): Triple<View, TextView, TextView> {
+    private fun timeTile(icon: IconView.Kind, color: Int, title: String): Triple<View, TextView, TextView> {
         val tile = D.horizontal(this).apply {
             background = D.glass(this@MainActivity, 20f, 0.08f, 0.12f)
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -434,11 +434,13 @@ class MainActivity : Activity() {
         badge.addView(IconView(this, icon, color), FrameLayout.LayoutParams(-1, -1))
         tile.addView(badge, LinearLayout.LayoutParams(dp(32), dp(32)))
         val texts = D.vertical(this).apply { setPadding(dp(12), 0, 0, 0) }
-        val label = D.text(this, "", 12f, 600, D.TEXT2)
+        val head = D.text(this, title, 12f, 600, D.TEXT2)
         val value = D.text(this, "", 26f, 700, color)
-        texts.addView(label)
+        val label = D.text(this, "", 12f, 600, D.TEXT3).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        texts.addView(head)
         texts.addView(value, D.lp(-2, -2, dp(2)))
-        tile.addView(texts)
+        texts.addView(label, D.lp(-2, -2, dp(2)))
+        tile.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         return Triple(tile, label, value)
     }
 
@@ -496,14 +498,16 @@ class MainActivity : Activity() {
         }
 
         val late = mode == 0 && bedAt < now - 5 * 60_000L
+        val untilBed = ((bedAt - now) / 60_000L).toInt()
         bedLabel?.text = when {
-            mode == 1 -> "Отбой · сейчас"
-            late -> "Отбой · уже поздно"
-            else -> "Отбой"
+            mode == 1 -> "сейчас"
+            late -> "уже поздно"
+            untilBed < 1 -> "сейчас"
+            else -> "через ${Fmt.duration(untilBed)}"
         }
         bedValue?.text = Fmt.hm(bedAt)
         bedValue?.setTextColor(if (late) D.DANGER else D.LAVENDER)
-        wakeLabel?.text = if (prefs.windowSetting > 0) "Подъём · окно ${prefs.windowSetting} мин" else "Подъём"
+        wakeLabel?.text = if (prefs.windowSetting > 0) "окно с ${Fmt.hm(wakeAt - prefs.windowSetting * 60_000L)}" else "точно в срок"
         wakeValue?.text = Fmt.hm(wakeAt)
         wave?.set(cyc, fall, "отбой ${Fmt.hm(bedAt)}", "подъём ${Fmt.hm(wakeAt)}")
 
