@@ -58,8 +58,8 @@ object AlarmScheduler {
         if (!scheduleAt(ctx, wakeAt)) return false
         p.wakeAt = wakeAt
         p.activeWindowMin = windowMin
-        if (windowMin > 0) {
-            SleepTrackService.start(ctx, wakeAt - windowMin * 60_000L, wakeAt)
+        if (!test && (windowMin > 0 || p.alwaysTrack)) {
+            SleepTrackService.start(ctx, wakeAt - windowMin * 60_000L, wakeAt, windowMin > 0)
         }
         return true
     }

@@ -49,6 +49,8 @@ class Prefs(context: Context) {
     var fallAsleepMin: Int get() = int("fallAsleepMin", 15); set(v) = put { putInt("fallAsleepMin", v) }
     var snoozeMin: Int get() = int("snoozeMin", 5); set(v) = put { putInt("snoozeMin", v) }
     var onboardingDone: Boolean get() = bool("onboardingDone"); set(v) = put { putBoolean("onboardingDone", v) }
+    /** Записывать движения каждую ночь, даже без умного окна. */
+    var alwaysTrack: Boolean get() = bool("alwaysTrack", true); set(v) = put { putBoolean("alwaysTrack", v) }
     var askedNotif: Boolean get() = bool("askedNotif"); set(v) = put { putBoolean("askedNotif", v) }
 
     fun clearAlarm() = put {

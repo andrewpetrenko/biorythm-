@@ -170,7 +170,10 @@ class RingService : Service() {
 
     private fun dismiss() {
         val p = Prefs(this)
-        if (!p.isTest) p.saveMorningSnapshot(System.currentTimeMillis())
+        if (!p.isTest) {
+            p.saveMorningSnapshot(System.currentTimeMillis())
+            try { History.add(this, History.fromPrefs(p)) } catch (_: Exception) {}
+        }
         AlarmScheduler.cancel(this)
         stopAll()
     }

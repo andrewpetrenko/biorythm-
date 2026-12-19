@@ -32,16 +32,18 @@ class SleepTrackService : Service(), SensorEventListener {
     companion object {
         private const val EXTRA_START = "start"
         private const val EXTRA_END = "end"
+        private const val EXTRA_SMART = "smart"
         private const val MOVE_THRESHOLD = 0.12f   // м/с², изменение модуля ускорения
         private const val SKIP_FIRST_MIN = 20       // засыпание не учитываем в «норме»
 
         @Volatile var running = false
             private set
 
-        fun start(ctx: Context, windowStart: Long, windowEnd: Long) {
+        fun start(ctx: Context, windowStart: Long, windowEnd: Long, smart: Boolean) {
             val i = Intent(ctx, SleepTrackService::class.java)
                 .putExtra(EXTRA_START, windowStart)
                 .putExtra(EXTRA_END, windowEnd)
+                .putExtra(EXTRA_SMART, smart)
             ctx.startForegroundService(i)
         }
 
@@ -71,6 +73,7 @@ class SleepTrackService : Service(), SensorEventListener {
     private var prevMag = Float.NaN
     private var windowStart = 0L
     private var windowEnd = 0L
+    private var smart = true
 
     private val tick = object : Runnable {
         override fun run() {
@@ -80,7 +83,7 @@ class SleepTrackService : Service(), SensorEventListener {
             val now = System.currentTimeMillis()
             when {
                 now >= windowEnd -> stopSelf() // жёсткий будильник уже на подходе
-                now >= windowStart && isLightSleep(minuteCounts) -> {
+                smart && now >= windowStart && isLightSleep(minuteCounts) -> {
                     AlarmScheduler.fireSoon(this@SleepTrackService)
                     stopSelf()
                 }
@@ -96,6 +99,7 @@ class SleepTrackService : Service(), SensorEventListener {
         windowEnd = intent?.getLongExtra(EXTRA_END, 0L)?.takeIf { it > 0 } ?: p.wakeAt
         windowStart = intent?.getLongExtra(EXTRA_START, 0L)?.takeIf { it > 0 }
             ?: (windowEnd - p.activeWindowMin * 60_000L)
+        smart = intent?.getBooleanExtra(EXTRA_SMART, p.activeWindowMin > 0) ?: (p.activeWindowMin > 0)
         if (windowEnd <= System.currentTimeMillis()) { stopSelf(); return START_NOT_STICKY }
 
         Notifs.ensureChannels(this)
@@ -142,8 +146,11 @@ class SleepTrackService : Service(), SensorEventListener {
         )
         return Notification.Builder(this, Notifs.CH_TRACK)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Слежу за сном")
-            .setContentText("Разбужу между ${f.format(Date(windowStart))} и ${f.format(Date(windowEnd))}. Телефон — на кровать, лучше на зарядке")
+            .setContentTitle(if (smart) "Слежу за сном" else "Записываю сон")
+            .setContentText(
+                if (smart) "Разбужу между ${f.format(Date(windowStart))} и ${f.format(Date(windowEnd))}. Телефон — на кровать, лучше на зарядке"
+                else "Будильник в ${f.format(Date(windowEnd))}. Телефон — на кровать, лучше на зарядке"
+            )
             .setOngoing(true)
             .setContentIntent(open)
             .build()

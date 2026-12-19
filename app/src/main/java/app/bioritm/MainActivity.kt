@@ -32,7 +32,7 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private enum class Screen { ONBOARDING, HOME, ARMED, MORNING }
+    private enum class Screen { ONBOARDING, HOME, STATS, NIGHT, ARMED, MORNING }
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
@@ -51,6 +51,10 @@ class MainActivity : Activity() {
     private var windowValue: TextView? = null
     private var cta: TextView? = null
     private var homeWakeAt = 0L
+
+    // Статистика
+    private var statsDays = 7
+    private var nightId = 0L
 
     // Шторка
     private var sheet: FrameLayout? = null
@@ -121,6 +125,8 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             sheet != null -> closeSheet()
+            current == Screen.NIGHT -> show(Screen.STATS, -1)
+            current == Screen.STATS -> show(if (alarmActive()) Screen.ARMED else Screen.HOME, -1)
             current == Screen.ONBOARDING && forceOnboarding && requiredOk() -> { forceOnboarding = false; route() }
             else -> super.onBackPressed()
         }
@@ -133,13 +139,15 @@ class MainActivity : Activity() {
         val target = when {
             forceOnboarding || !prefs.onboardingDone || !requiredOk() -> Screen.ONBOARDING
             prefs.pendingMorning && !alarmActive() -> Screen.MORNING
+            RingService.isRinging -> Screen.ARMED
+            current == Screen.STATS || current == Screen.NIGHT -> current!!
             alarmActive() -> Screen.ARMED
             else -> Screen.HOME
         }
         if (target != current) show(target) else refreshCurrent()
     }
 
-    private fun show(s: Screen) {
+    private fun show(s: Screen, dir: Int = 0) {
         stopTicker()
         closeSheet(immediate = true)
         val first = current == null
@@ -148,15 +156,24 @@ class MainActivity : Activity() {
         val v = when (s) {
             Screen.ONBOARDING -> buildOnboarding()
             Screen.HOME -> buildHome()
+            Screen.STATS -> buildStats()
+            Screen.NIGHT -> buildNight()
             Screen.ARMED -> buildArmed()
             Screen.MORNING -> buildMorning()
         }
         stage.addView(v, FrameLayout.LayoutParams(-1, -1))
-        if (old != null) {
+        val shift = stage.width * 0.22f
+        if (old != null && dir != 0) {
+            old.animate().alpha(0f).translationX(-dir * shift).setDuration(260).setInterpolator(D.EASE_IN_OUT)
+                .withEndAction { stage.removeView(old) }.start()
+        } else if (old != null) {
             old.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(280).setInterpolator(D.EASE_IN_OUT)
                 .withEndAction { stage.removeView(old) }.start()
         }
-        if (!first) {
+        if (!first && dir != 0) {
+            v.alpha = 0f; v.translationX = dir * shift
+            v.animate().alpha(1f).translationX(0f).setStartDelay(60).setDuration(460).setInterpolator(D.EASE_OUT).start()
+        } else if (!first) {
             v.alpha = 0f; v.scaleX = 1.03f; v.scaleY = 1.03f
             v.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(140).setDuration(520).setInterpolator(D.EASE_OUT).start()
         }
@@ -325,19 +342,7 @@ class MainActivity : Activity() {
         scroll.addView(col)
         frame.addView(scroll, FrameLayout.LayoutParams(-1, -1))
 
-        // Шапка
-        val header = D.horizontal(this)
-        val titles = D.vertical(this)
-        titles.addView(D.text(this, greeting(), 14f, 600, D.TEXT2))
-        titles.addView(D.text(this, "Биоритм", 28f, 800), D.lp(-2, -2, dp(2)))
-        header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        val gear = FrameLayout(this).apply {
-            background = D.glass(this@MainActivity, 22f, 0.08f, 0.14f)
-            addView(IconView(this@MainActivity, IconView.Kind.GEAR, D.TEXT2), FrameLayout.LayoutParams(-1, -1))
-            D.pressable(this)
-            setOnClickListener { openSettingsSheet() }
-        }
-        header.addView(gear, LinearLayout.LayoutParams(dp(46), dp(46)))
+        val header = header(Screen.HOME)
         col.addView(header)
 
         // Режим
@@ -558,6 +563,13 @@ class MainActivity : Activity() {
         buttons.addView(dimBtn, LinearLayout.LayoutParams(0, -2, 1f))
         buttons.addView(cancelBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
 
+        val statsLink = D.text(this, "Статистика", 14f, 700, D.LAVENDER).apply {
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = D.glass(this@MainActivity, 18f, 0.06f, 0.10f)
+            D.pressable(this)
+            setOnClickListener { show(Screen.STATS, 1) }
+        }
+        col.addView(statsLink, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END })
         col.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.6f))
         col.addView(moon, LinearLayout.LayoutParams(dp(210), dp(210)))
         col.addView(clock, D.lp(-1, -2, dp(4)))
@@ -591,10 +603,11 @@ class MainActivity : Activity() {
                 pillText.text = when {
                     w > 0 && tracking -> "Слежу за сном"
                     w > 0 -> "Слежение не идёт — зазвонит в ${Fmt.hm(prefs.wakeAt)}"
+                    tracking -> "Записываю сон"
                     else -> "Обычный будильник"
                 }
-                dot.background = D.solid(this, if (w > 0 && tracking) D.SUCCESS else D.LAVENDER, 5f)
-                hint.visibility = if (w > 0) View.VISIBLE else View.INVISIBLE
+                dot.background = D.solid(this, if (tracking) D.SUCCESS else D.LAVENDER, 5f)
+                hint.visibility = if (tracking || w > 0) View.VISIBLE else View.INVISIBLE
             }
         }
         return frame
@@ -716,6 +729,7 @@ class MainActivity : Activity() {
         val done = D.primaryButton(this, "Хорошего дня") {
             if (chosen != Int.MIN_VALUE) {
                 prefs.moodLog = (prefs.moodLog + ";${System.currentTimeMillis()}:$chosen").trimStart(';').takeLast(1200)
+                History.setMood(this, prefs.mDismissedAt, chosen)
             }
             prefs.pendingMorning = false
             show(Screen.HOME)
@@ -844,6 +858,12 @@ class MainActivity : Activity() {
                 prefs.snoozeMin = v
                 sheetRebuild?.invoke()
             }
+            sectionLabel(p, "Записывать сон каждую ночь")
+            p.addView(D.text(this, "Для статистики: график движений будет и без умного окна. Телефон — на кровать, лучше на зарядке.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+            optionRow(p, listOf(1, 0), if (prefs.alwaysTrack) 1 else 0, { if (it == 1) "Да" else "Нет" }) { v ->
+                prefs.alwaysTrack = v == 1
+                sheetRebuild?.invoke()
+            }
             sectionLabel(p, "Проверка")
             p.addView(D.ghostButton(this, "Тестовый звонок через 15 секунд") { startTest() }, D.lp(-1, -2, dp(12)))
             p.addView(D.ghostButton(this, "Разрешения") {
@@ -870,6 +890,346 @@ class MainActivity : Activity() {
                 .setNegativeButton("Нет", null)
                 .show()
         } else run()
+    }
+
+    // =====================================================================
+    // Шапка с вкладками
+    // =====================================================================
+
+    private fun header(active: Screen): View {
+        val header = D.horizontal(this)
+        val titles = D.vertical(this)
+        titles.addView(D.text(this, greeting(), 14f, 600, D.TEXT2))
+        val tabs = D.horizontal(this)
+        for ((screen, label) in listOf(Screen.HOME to "Будильник", Screen.STATS to "Статистика")) {
+            val on = screen == active
+            val t = D.text(this, label, 24f, 800, if (on) Color.WHITE else D.withAlpha(Color.WHITE, 0.32f))
+            t.setPadding(0, dp(2), dp(16), dp(2))
+            if (!on) {
+                D.pressable(t, 0.94f)
+                t.setOnClickListener {
+                    t.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    val target = if (screen == Screen.HOME && alarmActive()) Screen.ARMED else screen
+                    show(target, if (screen == Screen.STATS) 1 else -1)
+                }
+            }
+            tabs.addView(t)
+        }
+        titles.addView(tabs, D.lp(-2, -2, dp(2)))
+        header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        val gear = FrameLayout(this).apply {
+            background = D.glass(this@MainActivity, 22f, 0.08f, 0.14f)
+            addView(IconView(this@MainActivity, IconView.Kind.GEAR, D.TEXT2), FrameLayout.LayoutParams(-1, -1))
+            D.pressable(this)
+            setOnClickListener { openSettingsSheet() }
+        }
+        header.addView(gear, LinearLayout.LayoutParams(dp(46), dp(46)))
+        return header
+    }
+
+    private fun card(): LinearLayout = D.vertical(this).apply {
+        background = D.glass(this@MainActivity, 24f)
+        setPadding(dp(18), dp(16), dp(18), dp(16))
+    }
+
+    private fun cardTitle(c: LinearLayout, title: String, sub: String? = null) {
+        c.addView(D.text(this, title, 16f, 700))
+        if (sub != null) c.addView(D.text(this, sub, 12f, 500, D.TEXT3), D.lp(-1, -2, dp(3)))
+    }
+
+    private fun tile(label: String, value: String, note: String?, noteColor: Int = D.TEXT3): LinearLayout = D.vertical(this).apply {
+        background = D.glass(this@MainActivity, 20f, 0.05f, 0.09f)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        addView(D.text(this@MainActivity, label, 12f, 600, D.TEXT3))
+        addView(D.text(this@MainActivity, value, 22f, 700), D.lp(-2, -2, dp(4)))
+        if (note != null) addView(D.text(this@MainActivity, note, 12f, 600, noteColor), D.lp(-2, -2, dp(2)))
+    }
+
+    private fun shortDate(ms: Long): String =
+        SimpleDateFormat("EE, d MMM", Locale("ru")).format(Date(ms)).replace(".", "").replaceFirstChar { it.uppercase() }
+
+    // =====================================================================
+    // Статистика
+    // =====================================================================
+
+    private fun buildStats(): View {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = D.vertical(this).apply { setPadding(dp(20), dp(8), dp(20), dp(32)) }
+        scroll.addView(col)
+        val anim = ArrayList<View>()
+
+        val head = header(Screen.STATS)
+        col.addView(head); anim.add(head)
+
+        val all = History.all(this)
+        if (all.isEmpty()) {
+            val empty = card().apply { gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(24), dp(24), dp(28)) }
+            empty.addView(MoonView(this), LinearLayout.LayoutParams(dp(140), dp(140)))
+            empty.addView(D.text(this, "Пока пусто", 22f, 800).apply { gravity = Gravity.CENTER }, D.lp(-1, -2, dp(6)))
+            empty.addView(D.text(this, "Поставь будильник и положи телефон на кровать. Утром здесь появится первая ночь, а через неделю — тренды.", 14f, 500, D.TEXT2).apply { gravity = Gravity.CENTER }, D.lp(-1, -2, dp(10)))
+            col.addView(empty, D.lp(-1, -2, dp(22))); anim.add(empty)
+            D.staggerIn(this, anim)
+            return scroll
+        }
+
+        val seg = SegmentedView(this, listOf("Неделя", "Месяц")) { i ->
+            statsDays = if (i == 0) 7 else 30
+            stage.removeAllViews()
+            stage.addView(buildStats(), FrameLayout.LayoutParams(-1, -1))
+        }
+        col.addView(seg, D.lp(-1, dp(46), dp(18))); anim.add(seg)
+        seg.post { seg.select(if (statsDays == 7) 0 else 1, false) }
+
+        val list = Stats.inPeriod(all, statsDays)
+        val goal = prefs.cyclesSetting * 90
+
+        // Сводка 2×2
+        val grid = D.vertical(this)
+        val r1 = D.horizontal(this); val r2 = D.horizontal(this)
+        val avg = if (list.isNotEmpty()) list.map { it.sleptMin }.average().toInt() else 0
+        val avgBed = Stats.avgClock(list.filter { it.bedAt > 0 }.map { it.bedAt })
+        val avgWake = Stats.avgClock(list.map { it.wakeAt })
+        val spread = Stats.spread(list.filter { it.bedAt > 0 }.map { it.bedAt })
+        val diff = avg - goal
+        r1.addView(tile("Средний сон", if (avg > 0) Fmt.duration(avg) else "—",
+            if (avg > 0) (if (diff >= 0) "на цели" else "−${Fmt.duration(-diff)} до цели") else null,
+            if (diff >= 0) D.SUCCESS else D.GOLD), LinearLayout.LayoutParams(0, -2, 1f))
+        r1.addView(tile("Разброс режима", spread?.let { "±$it мин" } ?: "—",
+            spread?.let { if (it < 30) "стабильно" else if (it < 60) "плавает" else "скачет" },
+            spread?.let { if (it < 30) D.SUCCESS else if (it < 60) D.GOLD else D.DANGER } ?: D.TEXT3),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        r2.addView(tile("Ложишься", avgBed?.let { Fmt.hmMin(it) } ?: "—", "в среднем"), LinearLayout.LayoutParams(0, -2, 1f))
+        r2.addView(tile("Встаёшь", avgWake?.let { Fmt.hmMin(it) } ?: "—", "в среднем"),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        grid.addView(r1); grid.addView(r2, D.lp(-1, -2, dp(10)))
+        col.addView(grid, D.lp(-1, -2, dp(14))); anim.add(grid)
+
+        // Длительность
+        val bars = card()
+        cardTitle(bars, "Длительность сна", "Нажми на столбик, чтобы открыть ночь")
+        val bv = DurationBarsView(this)
+        bv.set(list, statsDays, goal)
+        bv.onNight = { n -> openNight(n.id) }
+        bars.addView(bv, D.lp(-1, dp(170), dp(12)))
+        col.addView(bars, D.lp(-1, -2, dp(12))); anim.add(bars)
+
+        // Режим
+        val sched = card()
+        cardTitle(sched, "Режим", "Когда ложишься и встаёшь. Чем ровнее полосы, тем легче утро")
+        val sv = ScheduleView(this)
+        sv.set(list, statsDays)
+        sched.addView(sv, D.lp(-1, dp(210), dp(12)))
+        col.addView(sched, D.lp(-1, -2, dp(12))); anim.add(sched)
+
+        // Самочувствие
+        val moodCard = card()
+        cardTitle(moodCard, "Сколько сна тебе нужно")
+        val rated = all.filter { it.mood != null }
+        if (rated.size >= 3) {
+            val maxAvg = rated.groupBy { it.mood!! }.values.maxOf { g -> g.map { it.sleptMin }.average() }
+            for ((m, label) in listOf(1 to "Бодро", 0 to "Нормально", -1 to "Тяжело")) {
+                val g = rated.filter { it.mood == m }
+                val row = D.horizontal(this)
+                row.addView(FaceView(this, m).apply { chosen = true }, LinearLayout.LayoutParams(dp(30), dp(30)))
+                val mid = D.vertical(this).apply { setPadding(dp(12), 0, dp(8), 0) }
+                mid.addView(D.text(this, label, 14f, 700))
+                val track = FrameLayout(this).apply { background = D.solid(this@MainActivity, D.withAlpha(Color.WHITE, 0.06f), 4f) }
+                val fill = View(this).apply { background = D.solid(this@MainActivity, moodTint(m), 4f); pivotX = 0f }
+                val frac = if (g.isEmpty()) 0f else (g.map { it.sleptMin }.average() / maxAvg).toFloat()
+                track.addView(fill, FrameLayout.LayoutParams(-1, -1))
+                fill.scaleX = 0f
+                fill.animate().scaleX(frac).setStartDelay(500).setDuration(900).setInterpolator(D.EASE_OUT).start()
+                mid.addView(track, D.lp(-1, dp(8), dp(6)))
+                row.addView(mid, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(D.text(this,
+                    if (g.isEmpty()) "—" else "${Fmt.duration(g.map { it.sleptMin }.average().toInt())}\n${g.size} ${Fmt.plural(g.size, "ночь", "ночи", "ночей")}",
+                    12f, 600, D.TEXT2).apply { gravity = Gravity.END })
+                moodCard.addView(row, D.lp(-1, -2, dp(14)))
+            }
+            val good = rated.filter { it.mood == 1 }
+            if (good.size >= 2) {
+                val need = good.map { it.sleptMin }.average().toInt()
+                moodCard.addView(D.text(this, "Бодрым ты обычно просыпаешься после ${Fmt.duration(need)} сна — это ≈ ${Math.round(need / 90.0)} ${Fmt.plural(Math.round(need / 90.0).toInt(), "цикл", "цикла", "циклов")}", 14f, 600, D.GOLD), D.lp(-1, -2, dp(14)))
+            }
+        } else {
+            moodCard.addView(D.text(this, "Оценивай утро на экране «Доброе утро». После трёх оценок здесь станет видно, сколько сна тебе нужно, чтобы просыпаться бодрым. Сейчас оценок: ${rated.size}.", 14f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+        }
+        col.addView(moodCard, D.lp(-1, -2, dp(12))); anim.add(moodCard)
+
+        // Умное окно
+        val withWindow = list.filter { it.windowMin > 0 }
+        if (withWindow.isNotEmpty()) {
+            val caught = withWindow.filter { it.earlyMin > 0 }
+            val sc = card()
+            cardTitle(sc, "Умное окно")
+            val row = D.horizontal(this)
+            row.addView(tile("Поймало лёгкий сон", "${caught.size} из ${withWindow.size}", "ночей"), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(tile("Будит раньше", if (caught.isNotEmpty()) "${caught.map { it.earlyMin }.average().toInt()} мин" else "—", "в среднем"),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+            sc.addView(row, D.lp(-1, -2, dp(12)))
+            col.addView(sc, D.lp(-1, -2, dp(12))); anim.add(sc)
+        }
+
+        // Список ночей
+        val nl = card()
+        cardTitle(nl, "Ночи")
+        if (list.isEmpty()) nl.addView(D.text(this, "За этот период ночей нет", 14f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+        for (n in list) {
+            val row = D.horizontal(this).apply {
+                setPadding(0, dp(12), 0, dp(12))
+                D.pressable(this, 0.98f)
+                setOnClickListener { openNight(n.id) }
+            }
+            val left = D.vertical(this)
+            left.addView(D.text(this, shortDate(n.wakeAt), 15f, 700))
+            left.addView(D.text(this, "${if (n.bedAt > 0) Fmt.hm(n.bedAt) else "—"} → ${Fmt.hm(n.wakeAt)}", 13f, 500, D.TEXT3), D.lp(-2, -2, dp(2)))
+            row.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+            if (n.mood != null) row.addView(View(this).apply { background = D.solid(this@MainActivity, moodTint(n.mood!!), 5f) },
+                LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(10) })
+            row.addView(D.text(this, Fmt.duration(n.sleptMin), 16f, 700, if (n.sleptMin >= goal) D.GOLD else Color.WHITE))
+            row.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(24), dp(24)))
+            nl.addView(row)
+        }
+        col.addView(nl, D.lp(-1, -2, dp(12))); anim.add(nl)
+
+        D.staggerIn(this, anim, 40L, 50L)
+        return scroll
+    }
+
+    private fun moodTint(m: Int) = when (m) { 1 -> D.SUCCESS; 0 -> D.LAVENDER; else -> D.DANGER }
+
+    private fun openNight(id: Long) {
+        nightId = id
+        show(Screen.NIGHT, 1)
+    }
+
+    // =====================================================================
+    // Одна ночь подробно
+    // =====================================================================
+
+    private fun buildNight(): View {
+        val n = History.get(this, nightId)
+        if (n == null) {
+            current = Screen.STATS
+            return buildStats()
+        }
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = D.vertical(this).apply { setPadding(dp(20), dp(8), dp(20), dp(32)) }
+        scroll.addView(col)
+        val anim = ArrayList<View>()
+
+        val top = D.horizontal(this)
+        val back = FrameLayout(this).apply {
+            background = D.glass(this@MainActivity, 22f, 0.08f, 0.14f)
+            addView(IconView(this@MainActivity, IconView.Kind.BACK, Color.WHITE), FrameLayout.LayoutParams(-1, -1))
+            D.pressable(this)
+            setOnClickListener { show(Screen.STATS, -1) }
+        }
+        top.addView(back, LinearLayout.LayoutParams(dp(46), dp(46)))
+        val dateFull = SimpleDateFormat("EEEE, d MMMM", Locale("ru")).format(Date(n.wakeAt)).replaceFirstChar { it.uppercase() }
+        top.addView(D.text(this, dateFull, 17f, 700).apply { setPadding(dp(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(top); anim.add(top)
+
+        val hero = D.vertical(this)
+        hero.addView(D.text(this, "СОН", 11f, 800, D.TEXT3).apply { letterSpacing = 0.18f })
+        val big = D.text(this, Fmt.duration(n.sleptMin), 48f, 300)
+        hero.addView(big, D.lp(-2, -2, dp(4)))
+        hero.addView(D.text(this, "${if (n.bedAt > 0) Fmt.hm(n.bedAt) else "—"} → ${Fmt.hm(n.wakeAt)}", 16f, 600, D.LAVENDER), D.lp(-2, -2, dp(2)))
+        col.addView(hero, D.lp(-1, -2, dp(22))); anim.add(hero)
+
+        val tiles = D.horizontal(this)
+        tiles.addView(tile("Циклов ≈", "${Math.round(n.sleptMin / 90.0)}", null), LinearLayout.LayoutParams(0, -2, 1f))
+        tiles.addView(tile("Окно", if (n.windowMin > 0) "${n.windowMin} мин" else "выкл",
+            if (n.earlyMin > 0) "на ${n.earlyMin} мин раньше" else if (n.windowMin > 0) "до конца окна" else null, D.GOLD),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        col.addView(tiles, D.lp(-1, -2, dp(16))); anim.add(tiles)
+
+        // Спокойный / беспокойный
+        val phase = card()
+        cardTitle(phase, "Спокойный и беспокойный сон")
+        if (n.minutes.size >= 10) {
+            val r = Stats.restless(n.minutes)
+            val busyPct = Math.round(r.count { it } * 100.0 / r.size).toInt()
+            val strip = HypnoStripView(this)
+            strip.set(r)
+            phase.addView(strip, D.lp(-1, dp(30), dp(14)))
+            val times = D.horizontal(this)
+            val startT = if (n.trackStart > 0) n.trackStart else n.bedAt
+            times.addView(D.text(this, Fmt.hm(startT), 11f, 600, D.TEXT3), LinearLayout.LayoutParams(0, -2, 1f))
+            times.addView(D.text(this, Fmt.hm(startT + n.minutes.size * 60_000L), 11f, 600, D.TEXT3))
+            phase.addView(times, D.lp(-1, -2, dp(4)))
+            val legend = D.horizontal(this)
+            fun key(color: Int, text: String) {
+                legend.addView(View(this).apply { background = D.solid(this@MainActivity, color, 3f) }, LinearLayout.LayoutParams(dp(12), dp(12)))
+                legend.addView(D.text(this, text, 13f, 600, D.TEXT2).apply { setPadding(dp(8), 0, dp(18), 0) })
+            }
+            key(D.LAVENDER_DEEP, "Спокойный ${100 - busyPct}%")
+            key(D.GOLD, "Беспокойный $busyPct%")
+            phase.addView(legend, D.lp(-1, -2, dp(14)))
+            phase.addView(D.text(this, "Самый долгий спокойный отрезок — ${Fmt.duration(Stats.longestCalm(r))}", 14f, 600), D.lp(-1, -2, dp(12)))
+            phase.addView(D.text(this, "Оценка по движениям телефона на кровати, а не медицинские фазы сна.", 12f, 500, D.TEXT3), D.lp(-1, -2, dp(8)))
+        } else {
+            phase.addView(D.text(this, "В эту ночь движения не записывались. Включи «Записывать сон каждую ночь» в настройках.", 14f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+        }
+        col.addView(phase, D.lp(-1, -2, dp(12))); anim.add(phase)
+
+        if (n.minutes.size >= 10) {
+            val ch = card()
+            cardTitle(ch, "Движения", "Пики — ворочался, золотая зона — умное окно")
+            val chart = NightChartView(this)
+            chart.set(n.minutes, if (n.trackStart > 0) n.trackStart else n.bedAt,
+                if (n.windowMin > 0 && n.plannedWake > 0) n.plannedWake - n.windowMin * 60_000L else 0L, n.wakeAt)
+            ch.addView(chart, D.lp(-1, dp(170), dp(12)))
+            col.addView(ch, D.lp(-1, -2, dp(12))); anim.add(ch)
+        }
+
+        // Оценка
+        val mc = card()
+        cardTitle(mc, "Как проснулся")
+        val faces = D.horizontal(this)
+        for ((m, label) in listOf(-1 to "Тяжело", 0 to "Нормально", 1 to "Бодро")) {
+            val cell = D.vertical(this).apply { gravity = Gravity.CENTER_HORIZONTAL }
+            val f = FaceView(this, m).apply { chosen = n.mood == m }
+            cell.addView(f, LinearLayout.LayoutParams(dp(54), dp(54)))
+            cell.addView(D.text(this, label, 12f, 600, D.TEXT2), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+            D.pressable(cell, 0.92f)
+            cell.setOnClickListener {
+                History.setMood(this, n.id, m)
+                cell.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                n.mood = m
+                for (k in 0 until faces.childCount) {
+                    val fv = (faces.getChildAt(k) as LinearLayout).getChildAt(0) as FaceView
+                    fv.chosen = fv === f
+                }
+                f.scaleX = 0.8f; f.scaleY = 0.8f
+                f.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
+            }
+            faces.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        mc.addView(faces, D.lp(-1, -2, dp(14)))
+        col.addView(mc, D.lp(-1, -2, dp(12))); anim.add(mc)
+
+        val del = D.ghostButton(this, "Удалить ночь", D.DANGER) {
+            AlertDialog.Builder(this)
+                .setMessage("Удалить эту ночь из статистики?")
+                .setPositiveButton("Удалить") { _, _ ->
+                    History.delete(this, n.id)
+                    show(Screen.STATS, -1)
+                }
+                .setNegativeButton("Отмена", null)
+                .show()
+        }
+        col.addView(del, D.lp(-1, -2, dp(20))); anim.add(del)
+
+        D.staggerIn(this, anim, 60L, 55L)
+        if (n.sleptMin > 0) {
+            ValueAnimator.ofInt(0, n.sleptMin).apply {
+                duration = 1100; startDelay = 250; interpolator = D.EASE_OUT
+                addUpdateListener { big.text = Fmt.duration(it.animatedValue as Int) }
+                start()
+            }
+        }
+        return scroll
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
