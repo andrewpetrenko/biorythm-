@@ -3,52 +3,72 @@ package app.bioritm
 import android.content.Context
 import android.content.SharedPreferences
 
-/** Всё состояние будильника хранится здесь, чтобы пережить выгрузку и перезагрузку. */
+/** Всё состояние хранится здесь, чтобы пережить выгрузку и перезагрузку. */
 class Prefs(context: Context) {
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("bioritm", Context.MODE_PRIVATE)
 
-    /** Время, когда будильник реально должен зазвонить (с учётом «отложить»). 0 — нет. */
-    var nextFireAt: Long
-        get() = sp.getLong("nextFireAt", 0L)
-        set(v) = sp.edit().putLong("nextFireAt", v).apply()
+    private fun long(k: String, d: Long = 0L) = sp.getLong(k, d)
+    private fun int(k: String, d: Int) = sp.getInt(k, d)
+    private fun bool(k: String, d: Boolean = false) = sp.getBoolean(k, d)
+    private fun put(block: SharedPreferences.Editor.() -> Unit) = sp.edit().apply(block).apply()
 
+    // ---- текущий будильник ----
+    /** Когда будильник реально зазвонит (с учётом «отложить»). 0 — нет. */
+    var nextFireAt: Long get() = long("nextFireAt"); set(v) = put { putLong("nextFireAt", v) }
     /** Целевое время подъёма (конец умного окна). */
-    var wakeAt: Long
-        get() = sp.getLong("wakeAt", 0L)
-        set(v) = sp.edit().putLong("wakeAt", v).apply()
+    var wakeAt: Long get() = long("wakeAt"); set(v) = put { putLong("wakeAt", v) }
+    var activeWindowMin: Int get() = int("activeWindowMin", 0); set(v) = put { putInt("activeWindowMin", v) }
+    var snoozed: Boolean get() = bool("snoozed"); set(v) = put { putBoolean("snoozed", v) }
+    var smartTriggered: Boolean get() = bool("smartTriggered"); set(v) = put { putBoolean("smartTriggered", v) }
+    var isTest: Boolean get() = bool("isTest"); set(v) = put { putBoolean("isTest", v) }
+    var alarmSetAt: Long get() = long("alarmSetAt"); set(v) = put { putLong("alarmSetAt", v) }
 
-    /** Длина умного окна у текущего будильника, минут. 0 — обычный будильник. */
-    var activeWindowMin: Int
-        get() = sp.getInt("activeWindowMin", 0)
-        set(v) = sp.edit().putInt("activeWindowMin", v).apply()
+    // ---- данные ночи ----
+    var trackStartAt: Long get() = long("trackStartAt"); set(v) = put { putLong("trackStartAt", v) }
+    /** Движения по минутам, через запятую. */
+    var nightData: String get() = sp.getString("nightData", "") ?: ""; set(v) = put { putString("nightData", v) }
 
-    var snoozed: Boolean
-        get() = sp.getBoolean("snoozed", false)
-        set(v) = sp.edit().putBoolean("snoozed", v).apply()
+    // ---- утро ----
+    var pendingMorning: Boolean get() = bool("pendingMorning"); set(v) = put { putBoolean("pendingMorning", v) }
+    var mDismissedAt: Long get() = long("mDismissedAt"); set(v) = put { putLong("mDismissedAt", v) }
+    var mPlannedWake: Long get() = long("mPlannedWake"); set(v) = put { putLong("mPlannedWake", v) }
+    var mWindowMin: Int get() = int("mWindowMin", 0); set(v) = put { putInt("mWindowMin", v) }
+    var mSmart: Boolean get() = bool("mSmart"); set(v) = put { putBoolean("mSmart", v) }
+    var mBedAt: Long get() = long("mBedAt"); set(v) = put { putLong("mBedAt", v) }
+    var mTrackStart: Long get() = long("mTrackStart"); set(v) = put { putLong("mTrackStart", v) }
+    /** История оценок: «время:оценка;…». */
+    var moodLog: String get() = sp.getString("moodLog", "") ?: ""; set(v) = put { putString("moodLog", v) }
 
-    /** Сработало ли умное окно раньше конца (для статуса). */
-    var smartTriggered: Boolean
-        get() = sp.getBoolean("smartTriggered", false)
-        set(v) = sp.edit().putBoolean("smartTriggered", v).apply()
+    // ---- настройки ----
+    var windowSetting: Int get() = int("windowSetting", 30); set(v) = put { putInt("windowSetting", v) }
+    var targetMinutes: Int get() = int("targetMinutes", 7 * 60); set(v) = put { putInt("targetMinutes", v) }
+    var cyclesSetting: Int get() = int("cyclesSetting", 5); set(v) = put { putInt("cyclesSetting", v) }
+    /** 0 — «Встать к», 1 — «Лечь сейчас». */
+    var mode: Int get() = int("mode", 0); set(v) = put { putInt("mode", v) }
+    var fallAsleepMin: Int get() = int("fallAsleepMin", 15); set(v) = put { putInt("fallAsleepMin", v) }
+    var snoozeMin: Int get() = int("snoozeMin", 5); set(v) = put { putInt("snoozeMin", v) }
+    var onboardingDone: Boolean get() = bool("onboardingDone"); set(v) = put { putBoolean("onboardingDone", v) }
+    var askedNotif: Boolean get() = bool("askedNotif"); set(v) = put { putBoolean("askedNotif", v) }
 
-    /** Выбранная по умолчанию длина умного окна. */
-    var windowSetting: Int
-        get() = sp.getInt("windowSetting", 30)
-        set(v) = sp.edit().putInt("windowSetting", v).apply()
-
-    /** Последнее выбранное «встать к» в минутах от полуночи. */
-    var targetMinutes: Int
-        get() = sp.getInt("targetMinutes", 7 * 60)
-        set(v) = sp.edit().putInt("targetMinutes", v).apply()
-
-    fun clearAlarm() {
-        sp.edit()
-            .putLong("nextFireAt", 0L)
-            .putLong("wakeAt", 0L)
-            .putInt("activeWindowMin", 0)
-            .putBoolean("snoozed", false)
-            .putBoolean("smartTriggered", false)
-            .apply()
+    fun clearAlarm() = put {
+        putLong("nextFireAt", 0L); putLong("wakeAt", 0L); putInt("activeWindowMin", 0)
+        putBoolean("snoozed", false); putBoolean("smartTriggered", false); putBoolean("isTest", false)
     }
+
+    /** Запоминаем ночь перед сбросом будильника — для утреннего экрана. */
+    fun saveMorningSnapshot(now: Long) = put {
+        val track = trackStartAt
+        putBoolean("pendingMorning", true)
+        putLong("mDismissedAt", now)
+        putLong("mPlannedWake", wakeAt)
+        putInt("mWindowMin", activeWindowMin)
+        putBoolean("mSmart", smartTriggered)
+        putLong("mTrackStart", track)
+        val bedBase = if (track > 0) track else alarmSetAt
+        putLong("mBedAt", if (bedBase > 0) bedBase + fallAsleepMin * 60_000L else 0L)
+    }
+
+    fun nightMinutes(): IntArray =
+        nightData.split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray()
 }

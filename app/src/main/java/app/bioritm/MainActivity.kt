@@ -1,14 +1,13 @@
 package app.bioritm
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
-import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,7 +16,11 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -29,40 +32,57 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    companion object {
-        const val FALL_ASLEEP_MIN = 15
-        const val CYCLE_MIN = 90
-        private val WINDOWS = intArrayOf(0, 15, 20, 30)
-    }
+    private enum class Screen { ONBOARDING, HOME, ARMED, MORNING }
 
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var content: LinearLayout
     private lateinit var prefs: Prefs
-    private val refresh = object : Runnable {
-        override fun run() { render(); handler.postDelayed(this, 30_000L) }
-    }
+    private lateinit var root: FrameLayout
+    private lateinit var sky: StarfieldView
+    private lateinit var stage: FrameLayout
+    private var current: Screen? = null
+    private var forceOnboarding = false
+    private var ticker: Runnable? = null
 
-    private fun dp(v: Int) = Ui.dp(this, v)
+    // Главный экран
+    private var dial: WakeDialView? = null
+    private var wave: CycleWaveView? = null
+    private var chipsRow: LinearLayout? = null
+    private var waveHint: TextView? = null
+    private var windowValue: TextView? = null
+    private var cta: TextView? = null
+    private var homeWakeAt = 0L
+
+    // Шторка
+    private var sheet: FrameLayout? = null
+    private var sheetPanel: LinearLayout? = null
+    private var sheetRebuild: (() -> Unit)? = null
+
+    private fun dp(v: Int) = D.dpi(this, v)
+
+    // =====================================================================
+    // Жизненный цикл и навигация
+    // =====================================================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         Notifs.ensureChannels(this)
-
-        window.decorView.setBackgroundColor(Ui.BG)
         if (Build.VERSION.SDK_INT < 35) {
             @Suppress("DEPRECATION")
-            window.statusBarColor = Ui.BG
+            window.statusBarColor = Color.TRANSPARENT
             @Suppress("DEPRECATION")
-            window.navigationBarColor = Ui.BG
+            window.navigationBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         }
 
-        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Ui.BG)
-            addView(content)
-        }
-        scroll.setOnApplyWindowInsetsListener { _, insets ->
+        root = FrameLayout(this)
+        sky = StarfieldView(this)
+        stage = FrameLayout(this)
+        root.addView(sky, FrameLayout.LayoutParams(-1, -1))
+        root.addView(stage, FrameLayout.LayoutParams(-1, -1))
+        root.setOnApplyWindowInsetsListener { _, insets ->
             val top: Int
             val bottom: Int
             if (Build.VERSION.SDK_INT >= 30) {
@@ -74,68 +94,331 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 bottom = insets.systemWindowInsetBottom
             }
-            content.setPadding(dp(18), top + dp(12), dp(18), bottom + dp(24))
+            stage.setPadding(0, top, 0, bottom)
+            sheetPanel?.setPadding(dp(22), dp(14), dp(22), bottom + dp(22))
             insets
         }
-        setContentView(scroll)
-
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
+        setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
-        handler.removeCallbacks(refresh)
-        handler.post(refresh)
+        route()
     }
 
     override fun onPause() {
-        handler.removeCallbacks(refresh)
+        stopTicker()
         super.onPause()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        render()
+        route()
     }
 
-    // ---------- форматирование ----------
-
-    private fun hm(ms: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
-
-    private fun plural(n: Int, one: String, few: String, many: String): String {
-        val m10 = n % 10; val m100 = n % 100
-        return when {
-            m10 == 1 && m100 != 11 -> one
-            m10 in 2..4 && m100 !in 12..14 -> few
-            else -> many
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        when {
+            sheet != null -> closeSheet()
+            current == Screen.ONBOARDING && forceOnboarding && requiredOk() -> { forceOnboarding = false; route() }
+            else -> super.onBackPressed()
         }
     }
 
-    private fun cycles(n: Int) = "$n ${plural(n, "цикл", "цикла", "циклов")}"
+    private fun alarmActive(): Boolean =
+        RingService.isRinging || prefs.nextFireAt > System.currentTimeMillis() - 2 * 60_000L
 
-    private fun duration(min: Int): String {
-        val h = min / 60; val m = min % 60
-        return when {
-            h == 0 -> "$m мин"
-            m == 0 -> "$h ч"
-            else -> "$h ч $m мин"
+    private fun route() {
+        val target = when {
+            forceOnboarding || !prefs.onboardingDone || !requiredOk() -> Screen.ONBOARDING
+            prefs.pendingMorning && !alarmActive() -> Screen.MORNING
+            alarmActive() -> Screen.ARMED
+            else -> Screen.HOME
+        }
+        if (target != current) show(target) else refreshCurrent()
+    }
+
+    private fun show(s: Screen) {
+        stopTicker()
+        closeSheet(immediate = true)
+        val first = current == null
+        current = s
+        val old = if (stage.childCount > 0) stage.getChildAt(stage.childCount - 1) else null
+        val v = when (s) {
+            Screen.ONBOARDING -> buildOnboarding()
+            Screen.HOME -> buildHome()
+            Screen.ARMED -> buildArmed()
+            Screen.MORNING -> buildMorning()
+        }
+        stage.addView(v, FrameLayout.LayoutParams(-1, -1))
+        if (old != null) {
+            old.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(280).setInterpolator(D.EASE_IN_OUT)
+                .withEndAction { stage.removeView(old) }.start()
+        }
+        if (!first) {
+            v.alpha = 0f; v.scaleX = 1.03f; v.scaleY = 1.03f
+            v.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(140).setDuration(520).setInterpolator(D.EASE_OUT).start()
+        }
+        animateSky(
+            warmth = if (s == Screen.MORNING) 1f else 0f,
+            dim = if (s == Screen.ARMED) 0.7f else 0f
+        )
+    }
+
+    private fun refreshCurrent() {
+        when (current) {
+            Screen.HOME -> updateHome(false)
+            Screen.ONBOARDING -> {
+                stage.removeAllViews()
+                stage.addView(buildOnboarding(animateIn = false), FrameLayout.LayoutParams(-1, -1))
+            }
+            Screen.ARMED -> ticker?.run()
+            else -> {}
         }
     }
 
-    private fun dayLabel(ms: Long): String {
-        val a = Calendar.getInstance()
-        val b = Calendar.getInstance().apply { timeInMillis = ms }
-        return if (a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR) && a.get(Calendar.YEAR) == b.get(Calendar.YEAR))
-            "сегодня" else "завтра"
+    private fun animateSky(warmth: Float, dim: Float) {
+        val w0 = sky.warmth
+        val d0 = sky.dim
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1200; interpolator = D.EASE_IN_OUT
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                sky.warmth = D.lerp(w0, warmth, t)
+                sky.dim = D.lerp(d0, dim, t)
+            }
+            start()
+        }
     }
 
-    private fun floorToMinute(ms: Long) = ms - ms % 60_000L
+    private fun startTicker(periodMs: Long, fn: () -> Unit) {
+        stopTicker()
+        val r = object : Runnable {
+            override fun run() {
+                if (ticker !== this) return
+                fn()
+                if (ticker === this) handler.postDelayed(this, periodMs)
+            }
+        }
+        ticker = r
+        handler.post(r)
+    }
 
-    /** Ближайшее наступление времени (минуты от полуночи). */
+    private fun stopTicker() {
+        ticker?.let { handler.removeCallbacks(it) }
+        ticker = null
+    }
+
+    // =====================================================================
+    // Онбординг с разрешениями
+    // =====================================================================
+
+    private fun notifOk() = Build.VERSION.SDK_INT < 33 ||
+        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    private fun fullScreenOk() = Build.VERSION.SDK_INT < 34 ||
+        getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+
+    private fun batteryOk() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun requiredOk() = notifOk() && fullScreenOk() && AlarmScheduler.canSchedule(this)
+
+    private fun buildOnboarding(animateIn: Boolean = true): View {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = D.vertical(this).apply { setPadding(dp(24), dp(12), dp(24), dp(24)) }
+        scroll.addView(col)
+        val pkg = Uri.parse("package:$packageName")
+
+        val moon = MoonView(this)
+        val title = D.text(this, "Пара разрешений —\nи будильник не подведёт", 27f, 750)
+        val sub = D.text(this, "Android по умолчанию не даёт приложениям показываться поверх экрана блокировки. Это займёт полминуты.", 15f, 500, D.TEXT2)
+        col.addView(moon, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        col.addView(title, D.lp(-1, -2, dp(8)))
+        col.addView(sub, D.lp(-1, -2, dp(12)))
+
+        val rows = ArrayList<View>()
+        var n = 1
+        if (Build.VERSION.SDK_INT >= 33) {
+            rows.add(stepRow(n++, "Уведомления", "Через них будильник звонит и показывает кнопки", notifOk(), false) {
+                if (!prefs.askedNotif) {
+                    prefs.askedNotif = true
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                } else {
+                    openSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                }
+            })
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            rows.add(stepRow(n++, "Поверх блокировки", "Экран будильника включится сам, даже если телефон заблокирован", fullScreenOk(), false) {
+                openSettings(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg))
+            })
+        }
+        if (!AlarmScheduler.canSchedule(this)) {
+            rows.add(stepRow(n++, "Точные будильники", "Чтобы звонок был минута в минуту", false, false) {
+                if (Build.VERSION.SDK_INT >= 31) openSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
+            })
+        }
+        rows.add(stepRow(n, "Батарея без ограничений", "Система не помешает слежению за сном ночью", batteryOk(), true) {
+            @Suppress("BatteryLife")
+            val ok = openSettings(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
+            if (!ok) openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        })
+        rows.forEach { col.addView(it, D.lp(-1, -2, dp(12))) }
+
+        val ready = requiredOk()
+        val go = D.primaryButton(this, if (ready) "Продолжить" else "Сначала разрешения выше") {
+            if (requiredOk()) {
+                prefs.onboardingDone = true
+                forceOnboarding = false
+                route()
+            } else toast("Нужно выдать разрешения выше")
+        }
+        go.alpha = if (ready) 1f else 0.45f
+        col.addView(go, D.lp(-1, dp(60), dp(26)))
+        if (animateIn) D.staggerIn(this, listOf<View>(moon, title, sub) + rows + listOf<View>(go))
+        return scroll
+    }
+
+    private fun stepRow(n: Int, title: String, desc: String, done: Boolean, optional: Boolean, action: () -> Unit): View {
+        val row = D.horizontal(this).apply {
+            background = D.glass(this@MainActivity, 22f)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        val badge = FrameLayout(this).apply {
+            background = if (done) D.solid(this@MainActivity, D.SUCCESS, 18f) else D.glass(this@MainActivity, 18f, 0.08f, 0.2f)
+        }
+        if (done) badge.addView(IconView(this, IconView.Kind.CHECK, D.INK), FrameLayout.LayoutParams(-1, -1))
+        else badge.addView(D.text(this, "$n", 15f, 700).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
+        row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
+
+        val texts = D.vertical(this).apply { setPadding(dp(14), 0, dp(10), 0) }
+        texts.addView(D.text(this, if (optional) "$title · по желанию" else title, 16f, 700))
+        texts.addView(D.text(this, desc, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(4)))
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+
+        if (!done) row.addView(D.chip(this, "Разрешить", true) { action() })
+        return row
+    }
+
+    private fun openSettings(i: Intent): Boolean = try {
+        startActivity(i); true
+    } catch (e: Exception) {
+        false
+    }
+
+    // =====================================================================
+    // Главный экран
+    // =====================================================================
+
+    private fun greeting(): String = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+        in 5..11 -> "Доброе утро"
+        in 12..17 -> "Добрый день"
+        in 18..22 -> "Добрый вечер"
+        else -> "Доброй ночи"
+    }
+
+    private fun buildHome(): View {
+        val frame = FrameLayout(this)
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
+        val col = D.vertical(this).apply { setPadding(dp(20), dp(8), dp(20), dp(170)) }
+        scroll.addView(col)
+        frame.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+
+        // Шапка
+        val header = D.horizontal(this)
+        val titles = D.vertical(this)
+        titles.addView(D.text(this, greeting(), 14f, 600, D.TEXT2))
+        titles.addView(D.text(this, "Биоритм", 28f, 800), D.lp(-2, -2, dp(2)))
+        header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        val gear = FrameLayout(this).apply {
+            background = D.glass(this@MainActivity, 22f, 0.08f, 0.14f)
+            addView(IconView(this@MainActivity, IconView.Kind.GEAR, D.TEXT2), FrameLayout.LayoutParams(-1, -1))
+            D.pressable(this)
+            setOnClickListener { openSettingsSheet() }
+        }
+        header.addView(gear, LinearLayout.LayoutParams(dp(46), dp(46)))
+        col.addView(header)
+
+        // Режим
+        val seg = SegmentedView(this, listOf("Встать к", "Лечь сейчас")) { i ->
+            prefs.mode = i
+            updateHome(true)
+        }
+        col.addView(seg, D.lp(-1, dp(52), dp(18)))
+        seg.post { seg.select(prefs.mode, false) }
+
+        // Циферблат
+        val dv = WakeDialView(this)
+        dv.onWakeChange = { m ->
+            prefs.targetMinutes = m
+            if (prefs.mode != 0) {
+                prefs.mode = 0
+                seg.select(0, true)
+            }
+            updateHome(false)
+        }
+        dial = dv
+        col.addView(dv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        val dialHint = D.text(this, "Тяни солнце по кругу, чтобы выбрать время подъёма", 12f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }
+        col.addView(dialHint, D.lp(-1, -2, dp(2)))
+
+        // Циклы
+        val chips = D.horizontal(this)
+        chipsRow = chips
+        col.addView(chips, D.lp(-1, -2, dp(16)))
+
+        // Волна сна
+        val card = D.vertical(this).apply {
+            background = D.glass(this@MainActivity, 24f)
+            setPadding(dp(18), dp(16), dp(18), dp(12))
+        }
+        val cardHead = D.horizontal(this)
+        cardHead.addView(D.text(this, "Ночь по циклам", 15f, 700), LinearLayout.LayoutParams(0, -2, 1f))
+        val hint = D.text(this, "", 14f, 700, D.GOLD)
+        waveHint = hint
+        cardHead.addView(hint)
+        card.addView(cardHead)
+        val wv = CycleWaveView(this)
+        wave = wv
+        card.addView(wv, D.lp(-1, dp(120), dp(8)))
+        col.addView(card, D.lp(-1, -2, dp(14)))
+
+        // Нижняя панель: умное окно и главная кнопка
+        val bar = D.vertical(this).apply {
+            setPadding(dp(20), dp(26), dp(20), dp(16))
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.TRANSPARENT, D.withAlpha(D.NIGHT_BOT, 0.92f), D.NIGHT_BOT)
+            )
+        }
+        val windowRow = D.horizontal(this).apply {
+            background = D.glass(this@MainActivity, 20f)
+            setPadding(dp(16), dp(12), dp(10), dp(12))
+            D.pressable(this, 0.98f)
+            setOnClickListener { openWindowSheet() }
+        }
+        windowRow.addView(IconView(this, IconView.Kind.MOON_SMALL, D.LAVENDER), LinearLayout.LayoutParams(dp(24), dp(24)))
+        windowRow.addView(D.text(this, "Умное окно", 15f, 700).apply { setPadding(dp(10), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+        val wval = D.text(this, "", 14f, 600, D.LAVENDER)
+        windowValue = wval
+        windowRow.addView(wval)
+        windowRow.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(24), dp(24)))
+        bar.addView(windowRow, D.lp(-1, -2))
+        val button = D.primaryButton(this, "") { armAlarm() }
+        cta = button
+        bar.addView(button, D.lp(-1, dp(60), dp(12)))
+        frame.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+
+        updateHome(false)
+        D.staggerIn(this, listOf<View>(header, seg, dv, dialHint, chips, card))
+        bar.translationY = dp(160).toFloat()
+        bar.animate().translationY(0f).setStartDelay(260).setDuration(700).setInterpolator(D.EASE_OUT).start()
+        startTicker(30_000L) { if (prefs.mode == 1) updateHome(false) }
+        return frame
+    }
+
     private fun nextOccurrence(minutesOfDay: Int): Long {
         val c = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, minutesOfDay / 60)
@@ -147,244 +430,446 @@ class MainActivity : Activity() {
         return c.timeInMillis
     }
 
-    // ---------- интерфейс ----------
-
-    private fun render() {
-        content.removeAllViews()
-
-        content.addView(TextView(this).apply {
-            text = "Биоритм"
-            setTextColor(Color.WHITE)
-            textSize = 30f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        content.addView(Ui.text(this, "Будильник по циклам сна", Ui.TEXT2, 15f))
-
-        addStatusCard()
-        addPermissionsCard()
-        addWindowCard()
-        addNowCard()
-        addTargetCard()
-        addTestCard()
-    }
-
-    private fun addStatusCard() {
-        val card = Ui.card(this)
-        val next = prefs.nextFireAt
-        if (next > System.currentTimeMillis() - 60_000L && next > 0) {
-            card.addView(Ui.text(this, "Будильник ${dayLabel(next)}", Ui.TEXT2, 14f))
-            card.addView(TextView(this).apply {
-                text = hm(next)
-                setTextColor(Color.WHITE)
-                textSize = 44f
-                typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-            })
-            val sub = when {
-                prefs.snoozed -> "Отложен на ${AlarmScheduler.SNOOZE_MIN} мин"
-                prefs.activeWindowMin > 0 -> {
-                    val start = prefs.wakeAt - prefs.activeWindowMin * 60_000L
-                    val tracking = if (SleepTrackService.running) "слежу за сном" else "слежение не идёт — зазвонит в ${hm(prefs.wakeAt)}"
-                    "Умное окно ${hm(start)}–${hm(prefs.wakeAt)} · $tracking"
-                }
-                else -> "Обычный будильник"
-            }
-            card.addView(Ui.text(this, sub, Ui.ACCENT, 14f))
-            card.addView(Ui.spacer(this, 12))
-            card.addView(Ui.button(this, "Отменить будильник", fg = Ui.DANGER) {
-                AlarmScheduler.cancel(this)
-                toast("Будильник отменён")
-                render()
-            }, LinearLayout.LayoutParams(-2, -2))
-        } else {
-            card.addView(Ui.title(this, "Будильник не поставлен"))
-            card.addView(Ui.text(this, "Выбери время ниже — по циклам или к нужному часу."))
-        }
-        content.addView(card, Ui.cardParams(this))
-    }
-
-    private fun addPermissionsCard() {
-        data class Item(val label: String, val required: Boolean, val action: () -> Unit)
-        val items = ArrayList<Item>()
-        val pkg = Uri.parse("package:$packageName")
-
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            items.add(Item("Разрешить уведомления", true) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-            })
-        }
-        if (Build.VERSION.SDK_INT >= 34 && !getSystemService(NotificationManager::class.java).canUseFullScreenIntent()) {
-            items.add(Item("Разрешить показ поверх блокировки", true) {
-                openSettings(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg))
-            })
-        }
-        if (!AlarmScheduler.canSchedule(this)) {
-            items.add(Item("Разрешить точные будильники", true) {
-                if (Build.VERSION.SDK_INT >= 31) openSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
-            })
-        }
-        val pm = getSystemService(PowerManager::class.java)
-        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-            items.add(Item("Батарея: без ограничений (для умного окна)", false) {
-                @Suppress("BatteryLife")
-                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)
-                if (!openSettings(i)) openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            })
-        }
-        if (items.isEmpty()) return
-
-        val card = Ui.card(this)
-        val needRequired = items.any { it.required }
-        card.addView(Ui.title(this, if (needRequired) "Нужны разрешения" else "Рекомендуется"))
-        card.addView(Ui.text(this,
-            if (needRequired) "Без них будильник может не показаться поверх экрана блокировки."
-            else "Чтобы система точно не мешала слежению за сном ночью."))
-        for (it in items) {
-            card.addView(Ui.spacer(this, 10))
-            card.addView(
-                Ui.button(this, it.label, if (it.required) Ui.ACCENT else Ui.CARD2,
-                    if (it.required) Ui.BG else Color.WHITE, it.action),
-                LinearLayout.LayoutParams(-1, -2)
-            )
-        }
-        content.addView(card, Ui.cardParams(this))
-    }
-
-    private fun openSettings(i: Intent): Boolean = try {
-        startActivity(i); true
-    } catch (e: Exception) {
-        false
-    }
-
-    private fun addWindowCard() {
-        val card = Ui.card(this)
-        card.addView(Ui.title(this, "Умное окно"))
-        card.addView(Ui.text(this,
-            "Положи телефон на кровать. За N минут до времени подъёма приложение ловит лёгкий сон по движениям и будит в этот момент. Не поймало — разбудит ровно в срок."))
-        card.addView(Ui.spacer(this, 12))
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((idx, w) in WINDOWS.withIndex()) {
-            val selected = prefs.windowSetting == w
-            val b = Ui.button(this, if (w == 0) "Выкл" else "$w мин",
-                if (selected) Ui.ACCENT else Ui.CARD2,
-                if (selected) Ui.BG else Color.WHITE) {
-                prefs.windowSetting = w
-                render()
-            }
-            row.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { if (idx > 0) leftMargin = dp(8) })
-        }
-        card.addView(row)
-        content.addView(card, Ui.cardParams(this))
-    }
-
-    private fun addNowCard() {
-        val card = Ui.card(this)
-        card.addView(Ui.title(this, "Ложусь сейчас"))
-        card.addView(Ui.text(this, "Засыпание ≈ $FALL_ASLEEP_MIN мин, цикл ≈ $CYCLE_MIN мин. Проснуться в конце цикла:"))
-        val base = System.currentTimeMillis() + FALL_ASLEEP_MIN * 60_000L
-        for (n in intArrayOf(6, 5, 4, 3)) {
-            val wake = floorToMinute(base + n * CYCLE_MIN * 60_000L)
-            card.addView(Ui.spacer(this, 10))
-            card.addView(optionRow(hm(wake), "${cycles(n)} · ${duration(n * CYCLE_MIN)} сна", n >= 5) {
-                setAlarm(wake)
-            })
-        }
-        content.addView(card, Ui.cardParams(this))
-    }
-
-    private fun optionRow(time: String, caption: String, recommended: Boolean, onClick: () -> Unit): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = Ui.pressable(this@MainActivity, Ui.CARD2, 14)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            isClickable = true
-            setOnClickListener { onClick() }
-            addView(TextView(this@MainActivity).apply {
-                text = time
-                setTextColor(Color.WHITE)
-                textSize = 24f
-                typeface = Typeface.DEFAULT_BOLD
-            }, LinearLayout.LayoutParams(dp(92), -2))
-            addView(Ui.text(this@MainActivity, caption, Ui.TEXT2, 14f), LinearLayout.LayoutParams(0, -2, 1f))
-            if (recommended) addView(Ui.text(this@MainActivity, "★", Ui.WARM, 18f))
-        }
-    }
-
-    private fun addTargetCard() {
-        val card = Ui.card(this)
-        card.addView(Ui.title(this, "Нужно встать к"))
-        val target = prefs.targetMinutes
-        val wake = nextOccurrence(target)
-        card.addView(Ui.spacer(this, 8))
-        card.addView(TextView(this).apply {
-            text = hm(wake)
-            setTextColor(Ui.ACCENT)
-            textSize = 44f
-            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-            isClickable = true
-            setOnClickListener {
-                TimePickerDialog(this@MainActivity, { _, h, m ->
-                    prefs.targetMinutes = h * 60 + m
-                    render()
-                }, target / 60, target % 60, true).show()
-            }
-        })
-        card.addView(Ui.text(this, "Нажми на время, чтобы изменить. Лечь лучше в:"))
+    private fun updateHome(animate: Boolean) {
+        val dv = dial ?: return
+        val fall = prefs.fallAsleepMin
+        val cyc = prefs.cyclesSetting
+        val mode = prefs.mode
         val now = System.currentTimeMillis()
-        val lines = StringBuilder()
-        for (n in intArrayOf(6, 5, 4)) {
-            val bed = wake - (n * CYCLE_MIN + FALL_ASLEEP_MIN) * 60_000L
-            if (bed > now - 5 * 60_000L) lines.append("${hm(bed)} — ${cycles(n)}, ${duration(n * CYCLE_MIN)}\n")
+        val nightMs = (cyc * 90L + fall) * 60_000L
+        val wakeAt: Long
+        val bedAt: Long
+        if (mode == 0) {
+            wakeAt = nextOccurrence(prefs.targetMinutes)
+            bedAt = wakeAt - nightMs
+        } else {
+            bedAt = now - now % 60_000L
+            wakeAt = bedAt + nightMs
         }
-        if (lines.isEmpty()) lines.append("Уже поздно для полных 4 циклов — ложись как можно скорее.\n")
-        card.addView(Ui.text(this, lines.toString().trimEnd(), Color.WHITE, 16f).apply { setPadding(0, dp(6), 0, dp(12)) })
-        val w = prefs.windowSetting
-        val label = if (w > 0) "Поставить (окно ${hm(wake - w * 60_000L)}–${hm(wake)})" else "Поставить на ${hm(wake)}"
-        card.addView(Ui.bigButton(this, label, Ui.ACCENT, Ui.BG) { setAlarm(wake) }, LinearLayout.LayoutParams(-1, dp(56)))
-        content.addView(card, Ui.cardParams(this))
-    }
+        homeWakeAt = wakeAt
 
-    private fun addTestCard() {
-        val card = Ui.card(this)
-        card.addView(Ui.title(this, "Проверка"))
-        card.addView(Ui.text(this, "Поставь тест, заблокируй экран и подожди — так убедишься, что звонок появляется поверх блокировки."))
-        card.addView(Ui.spacer(this, 10))
-        card.addView(Ui.button(this, "Тестовый звонок через 15 секунд") {
-            val run = {
-                if (AlarmScheduler.setAlarm(this, System.currentTimeMillis() + 15_000L, 0)) {
-                    toast("Зазвонит через 15 секунд — блокируй экран")
-                } else needExactPermission()
-                render()
+        dv.setValues(Fmt.minOfDay(bedAt), Fmt.minOfDay(wakeAt), fall, cyc, animate)
+        dv.setCenter(if (mode == 0) "ПОДЪЁМ" else "ПРОСНЁШЬСЯ В", Fmt.hm(wakeAt), "${Fmt.cycles(cyc)} · ${Fmt.duration(cyc * 90)}")
+
+        chipsRow?.let { row ->
+            row.removeAllViews()
+            for (n in 3..6) {
+                val bed = (if (mode == 0) wakeAt else now) - (n * 90L + fall) * 60_000L
+                val tooLate = mode == 0 && bed < now - 5 * 60_000L
+                val hours = n * 1.5
+                val hoursText = if (n % 2 == 0) "${(n * 3) / 2} ч" else "${hours.toString().replace('.', ',')} ч"
+                val num = "$n"
+                val label = android.text.SpannableString("$num\n$hoursText").apply {
+                    setSpan(android.text.style.AbsoluteSizeSpan(20, true), 0, num.length, 0)
+                    setSpan(android.text.style.AbsoluteSizeSpan(12, true), num.length + 1, length, 0)
+                }
+                val chip = D.chip(this, label, n == cyc) {
+                    if (tooLate) toast("Уже не успеть ${Fmt.cycles(n)} — выбери меньше или «Лечь сейчас»")
+                    else {
+                        prefs.cyclesSetting = n
+                        updateHome(true)
+                    }
+                }
+                chip.setLineSpacing(0f, 1.0f)
+                chip.setPadding(0, dp(10), 0, dp(10))
+                chip.alpha = if (tooLate) 0.35f else 1f
+                row.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { if (n > 3) leftMargin = dp(8) })
             }
-            if (prefs.nextFireAt > System.currentTimeMillis()) {
-                AlertDialog.Builder(this)
-                    .setMessage("Тест заменит текущий будильник на ${hm(prefs.nextFireAt)}. Продолжить?")
-                    .setPositiveButton("Да") { _, _ -> run() }
-                    .setNegativeButton("Нет", null)
-                    .show()
-            } else run()
-        }, LinearLayout.LayoutParams(-1, -2))
-        content.addView(card, Ui.cardParams(this))
-    }
-
-    // ---------- действия ----------
-
-    private fun setAlarm(wakeAt: Long) {
-        val w = prefs.windowSetting
-        if (!AlarmScheduler.setAlarm(this, wakeAt, w)) { needExactPermission(); return }
-        val inMin = ((wakeAt - System.currentTimeMillis()) / 60_000L).toInt()
-        val windowNote = if (w > 0) ", умное окно $w мин" else ""
-        toast("Будильник на ${hm(wakeAt)} — через ${duration(inMin)}$windowNote")
-        render()
-    }
-
-    private fun needExactPermission() {
-        toast("Нужно разрешение на точные будильники")
-        if (Build.VERSION.SDK_INT >= 31) {
-            openSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
         }
+
+        val late = mode == 0 && bedAt < now - 5 * 60_000L
+        waveHint?.text = when {
+            late -> "Уже поздно — выбери меньше"
+            mode == 0 -> "Ляг в ${Fmt.hm(bedAt)}"
+            else -> "Уснёшь ≈ ${Fmt.hm(bedAt + fall * 60_000L)}"
+        }
+        waveHint?.setTextColor(if (late) D.DANGER else D.GOLD)
+        wave?.set(cyc, fall, "лёг ${Fmt.hm(bedAt)}", "подъём ${Fmt.hm(wakeAt)}")
+
+        val w = prefs.windowSetting
+        windowValue?.text = if (w == 0) "Выкл" else "$w мин · с ${Fmt.hm(wakeAt - w * 60_000L)}"
+        cta?.text = "Поставить на ${Fmt.hm(wakeAt)}"
+    }
+
+    private fun armAlarm() {
+        if (!AlarmScheduler.setAlarm(this, homeWakeAt, prefs.windowSetting)) {
+            toast("Нужно разрешение на точные будильники")
+            forceOnboarding = true
+            route()
+            return
+        }
+        prefs.pendingMorning = false
+        root.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        show(Screen.ARMED)
+    }
+
+    // =====================================================================
+    // Ночной экран
+    // =====================================================================
+
+    private fun buildArmed(): View {
+        val frame = FrameLayout(this)
+        val col = D.vertical(this).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(16), dp(24), dp(20))
+        }
+        frame.addView(col, FrameLayout.LayoutParams(-1, -1))
+
+        val moon = MoonView(this)
+        val clock = D.text(this, "", 84f, 200).apply { gravity = Gravity.CENTER }
+        val alarmLine = D.text(this, "", 18f, 600, D.TEXT2).apply { gravity = Gravity.CENTER }
+        val countdown = D.text(this, "", 15f, 600, D.LAVENDER).apply { gravity = Gravity.CENTER }
+
+        val pill = D.horizontal(this).apply {
+            background = D.glass(this@MainActivity, 20f, 0.07f, 0.12f)
+            setPadding(dp(14), dp(10), dp(16), dp(10))
+        }
+        val dot = View(this).apply { background = D.solid(this@MainActivity, D.SUCCESS, 5f) }
+        val pillText = D.text(this, "", 14f, 600)
+        pill.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)))
+        pill.addView(pillText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        val pulse = D.loop(1800L) { t ->
+            val a = 0.35f + 0.65f * (0.5f + 0.5f * kotlin.math.cos(t * 2 * Math.PI).toFloat())
+            dot.alpha = a
+            dot.scaleX = 0.8f + 0.3f * a
+            dot.scaleY = dot.scaleX
+        }
+        frame.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { pulse.cancel() }
+        })
+
+        val hint = D.text(this, "Положи телефон на кровать рядом с подушкой.\nЛучше — на зарядке.", 14f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }
+
+        val buttons = D.horizontal(this)
+        val dimBtn = D.ghostButton(this, "Затемнить") { enterDim() }
+        val cancelBtn = D.ghostButton(this, "Отменить", D.DANGER) {
+            AlertDialog.Builder(this)
+                .setTitle("Отменить будильник?")
+                .setMessage("Будильник на ${Fmt.hm(prefs.nextFireAt)} будет снят.")
+                .setPositiveButton("Отменить") { _, _ ->
+                    AlarmScheduler.cancel(this)
+                    prefs.pendingMorning = false
+                    show(Screen.HOME)
+                }
+                .setNegativeButton("Оставить", null)
+                .show()
+        }
+        buttons.addView(dimBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        buttons.addView(cancelBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+
+        col.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.6f))
+        col.addView(moon, LinearLayout.LayoutParams(dp(210), dp(210)))
+        col.addView(clock, D.lp(-1, -2, dp(4)))
+        col.addView(alarmLine, D.lp(-1, -2, dp(8)))
+        col.addView(countdown, D.lp(-1, -2, dp(6)))
+        col.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(22) })
+        col.addView(hint, D.lp(-1, -2, dp(18)))
+        col.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        col.addView(buttons, D.lp(-1, -2))
+
+        D.staggerIn(this, listOf<View>(moon, clock, alarmLine, countdown, pill, hint, buttons), 120L, 80L)
+
+        startTicker(1_000L) {
+            if (!alarmActive()) {
+                handler.post { route() }
+            } else {
+                val now = System.currentTimeMillis()
+                clock.text = Fmt.hm(now)
+                val next = prefs.nextFireAt
+                val w = prefs.activeWindowMin
+                alarmLine.text = when {
+                    RingService.isRinging -> "Звонит"
+                    prefs.isTest -> "Тестовый звонок в ${Fmt.hm(next)}"
+                    prefs.snoozed -> "Отложен до ${Fmt.hm(next)}"
+                    w > 0 -> "Подъём ${Fmt.hm(prefs.wakeAt - w * 60_000L)}–${Fmt.hm(prefs.wakeAt)}"
+                    else -> "Будильник на ${Fmt.hm(next)}"
+                }
+                val left = ((next - now) / 1000L).coerceAtLeast(0L)
+                countdown.text = if (left < 120) "через $left с" else "через ${Fmt.duration((left / 60).toInt())}"
+                val tracking = SleepTrackService.running
+                pillText.text = when {
+                    w > 0 && tracking -> "Слежу за сном"
+                    w > 0 -> "Слежение не идёт — зазвонит в ${Fmt.hm(prefs.wakeAt)}"
+                    else -> "Обычный будильник"
+                }
+                dot.background = D.solid(this, if (w > 0 && tracking) D.SUCCESS else D.LAVENDER, 5f)
+                hint.visibility = if (w > 0) View.VISIBLE else View.INVISIBLE
+            }
+        }
+        return frame
+    }
+
+    private fun enterDim() {
+        val overlay = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); alpha = 0f }
+        val small = D.text(this, Fmt.hm(System.currentTimeMillis()), 40f, 200, D.withAlpha(Color.WHITE, 0.22f)).apply { gravity = Gravity.CENTER }
+        overlay.addView(small, FrameLayout.LayoutParams(-1, -1))
+        val tip = D.text(this, "Коснись, чтобы вернуть", 12f, 500, D.withAlpha(Color.WHITE, 0.15f)).apply { gravity = Gravity.CENTER }
+        overlay.addView(tip, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(60) })
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        overlay.animate().alpha(1f).setDuration(600).start()
+        setBrightness(0.01f)
+        val upd = object : Runnable {
+            override fun run() {
+                small.text = Fmt.hm(System.currentTimeMillis())
+                handler.postDelayed(this, 20_000L)
+            }
+        }
+        handler.post(upd)
+        overlay.setOnClickListener {
+            handler.removeCallbacks(upd)
+            setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+            overlay.animate().alpha(0f).setDuration(400).withEndAction { root.removeView(overlay) }.start()
+        }
+    }
+
+    private fun setBrightness(v: Float) {
+        val lp = window.attributes
+        lp.screenBrightness = v
+        window.attributes = lp
+    }
+
+    // =====================================================================
+    // Утро
+    // =====================================================================
+
+    private fun buildMorning(): View {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = D.vertical(this).apply { setPadding(dp(20), dp(16), dp(20), dp(28)) }
+        scroll.addView(col)
+
+        val dismissed = prefs.mDismissedAt
+        val bed = prefs.mBedAt
+        val sleptMin = if (bed > 0 && dismissed > bed) ((dismissed - bed) / 60_000L).toInt() else 0
+
+        val hello = D.text(this, "Доброе утро", 34f, 800)
+        val dateText = SimpleDateFormat("EEEE, d MMMM", Locale("ru")).format(Date(dismissed)).replaceFirstChar { it.uppercase() }
+        val date = D.text(this, dateText, 15f, 500, D.withAlpha(Color.WHITE, 0.75f))
+        col.addView(hello)
+        col.addView(date, D.lp(-1, -2, dp(4)))
+
+        // Карточка сна
+        val sleepCard = D.vertical(this).apply {
+            background = D.glass(this@MainActivity, 26f, 0.10f, 0.18f)
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+        }
+        sleepCard.addView(D.text(this, "ТЫ СПАЛ", 11f, 800, D.withAlpha(Color.WHITE, 0.6f)).apply { letterSpacing = 0.18f })
+        val sleptView = D.text(this, if (sleptMin > 0) Fmt.duration(sleptMin) else "—", 46f, 300)
+        sleepCard.addView(sleptView, D.lp(-1, -2, dp(4)))
+        val stats = D.horizontal(this)
+        stats.addView(stat("Уснул ≈", if (bed > 0) Fmt.hm(bed) else "—"), LinearLayout.LayoutParams(0, -2, 1f))
+        stats.addView(stat("Встал", Fmt.hm(dismissed)), LinearLayout.LayoutParams(0, -2, 1f))
+        stats.addView(stat("Циклов ≈", if (sleptMin > 0) "${Math.round(sleptMin / 90.0)}" else "—"), LinearLayout.LayoutParams(0, -2, 1f))
+        sleepCard.addView(stats, D.lp(-1, -2, dp(14)))
+        if (prefs.mSmart && prefs.mPlannedWake > dismissed) {
+            val early = ((prefs.mPlannedWake - dismissed) / 60_000L).toInt()
+            if (early > 0) {
+                sleepCard.addView(D.text(this, "Умное окно поймало лёгкий сон и разбудило на ${Fmt.duration(early)} раньше", 14f, 600, D.GOLD),
+                    D.lp(-1, -2, dp(14)))
+            }
+        }
+        col.addView(sleepCard, D.lp(-1, -2, dp(20)))
+
+        // График
+        val chartCard = D.vertical(this).apply {
+            background = D.glass(this@MainActivity, 26f, 0.10f, 0.18f)
+            setPadding(dp(18), dp(16), dp(18), dp(14))
+        }
+        chartCard.addView(D.text(this, "Движения за ночь", 15f, 700))
+        chartCard.addView(D.text(this, "Пики — поверхностный сон, золотая зона — умное окно", 12f, 500, D.withAlpha(Color.WHITE, 0.6f)), D.lp(-1, -2, dp(2)))
+        val chart = NightChartView(this)
+        val w = prefs.mWindowMin
+        chart.set(prefs.nightMinutes(), prefs.mTrackStart,
+            if (w > 0 && prefs.mPlannedWake > 0) prefs.mPlannedWake - w * 60_000L else 0L, dismissed)
+        chartCard.addView(chart, D.lp(-1, dp(150), dp(10)))
+        col.addView(chartCard, D.lp(-1, -2, dp(12)))
+
+        // Оценка утра
+        val moodCard = D.vertical(this).apply {
+            background = D.glass(this@MainActivity, 26f, 0.10f, 0.18f)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        moodCard.addView(D.text(this, "Как проснулся?", 15f, 700))
+        val faces = D.horizontal(this)
+        var chosen = Int.MIN_VALUE
+        val faceViews = ArrayList<FaceView>()
+        for ((mood, label) in listOf(-1 to "Тяжело", 0 to "Нормально", 1 to "Бодро")) {
+            val cell = D.vertical(this).apply { gravity = Gravity.CENTER_HORIZONTAL }
+            val face = FaceView(this, mood)
+            faceViews.add(face)
+            cell.addView(face, LinearLayout.LayoutParams(dp(68), dp(68)))
+            cell.addView(D.text(this, label, 13f, 600, D.withAlpha(Color.WHITE, 0.8f)), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+            D.pressable(cell, 0.92f)
+            cell.setOnClickListener {
+                chosen = mood
+                faceViews.forEach { f -> f.chosen = f === face }
+                face.scaleX = 0.8f
+                face.scaleY = 0.8f
+                face.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
+                cell.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            }
+            faces.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        moodCard.addView(faces, D.lp(-1, -2, dp(14)))
+        col.addView(moodCard, D.lp(-1, -2, dp(12)))
+
+        val done = D.primaryButton(this, "Хорошего дня") {
+            if (chosen != Int.MIN_VALUE) {
+                prefs.moodLog = (prefs.moodLog + ";${System.currentTimeMillis()}:$chosen").trimStart(';').takeLast(1200)
+            }
+            prefs.pendingMorning = false
+            show(Screen.HOME)
+        }
+        col.addView(done, D.lp(-1, dp(60), dp(20)))
+
+        D.staggerIn(this, listOf<View>(hello, date, sleepCard, chartCard, moodCard, done), 200L, 90L)
+        if (sleptMin > 0) {
+            ValueAnimator.ofInt(0, sleptMin).apply {
+                duration = 1300; startDelay = 400; interpolator = D.EASE_OUT
+                addUpdateListener { sleptView.text = Fmt.duration(it.animatedValue as Int) }
+                start()
+            }
+        }
+        return scroll
+    }
+
+    private fun stat(label: String, value: String): LinearLayout = D.vertical(this).apply {
+        addView(D.text(this@MainActivity, label, 12f, 600, D.withAlpha(Color.WHITE, 0.6f)))
+        addView(D.text(this@MainActivity, value, 17f, 700), D.lp(-2, -2, dp(2)))
+    }
+
+    // =====================================================================
+    // Шторки: умное окно и настройки
+    // =====================================================================
+
+    private fun openSheet(build: (LinearLayout) -> Unit) {
+        closeSheet(immediate = true)
+        val layer = FrameLayout(this)
+        val scrim = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            alpha = 0f
+            setOnClickListener { closeSheet() }
+        }
+        layer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        val panel = D.vertical(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.parseColor("#151A3C"))
+                val r = D.dp(this@MainActivity, 30f)
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(1, D.withAlpha(Color.WHITE, 0.10f))
+            }
+            setPadding(dp(22), dp(14), dp(22), stage.paddingBottom + dp(22))
+            isClickable = true
+        }
+        layer.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        root.addView(layer, FrameLayout.LayoutParams(-1, -1))
+        sheet = layer
+        sheetPanel = panel
+
+        val rebuild = {
+            panel.removeAllViews()
+            panel.addView(View(this).apply { background = D.solid(this@MainActivity, D.withAlpha(Color.WHITE, 0.25f), 3f) },
+                LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(14) })
+            build(panel)
+        }
+        sheetRebuild = rebuild
+        rebuild()
+        scrim.animate().alpha(0.55f).setDuration(300).start()
+        panel.translationY = dp(600).toFloat()
+        panel.animate().translationY(0f).setDuration(460).setInterpolator(D.EASE_OUT).start()
+    }
+
+    private fun closeSheet(immediate: Boolean = false) {
+        val layer = sheet ?: return
+        val panel = sheetPanel
+        sheet = null
+        sheetPanel = null
+        sheetRebuild = null
+        if (immediate || panel == null) {
+            root.removeView(layer)
+            return
+        }
+        layer.getChildAt(0).animate().alpha(0f).setDuration(260).start()
+        panel.animate().translationY(panel.height.toFloat() + dp(40)).setDuration(300).setInterpolator(D.EASE_IN_OUT)
+            .withEndAction { root.removeView(layer) }.start()
+    }
+
+    private fun sheetTitle(p: LinearLayout, title: String, sub: String?) {
+        p.addView(D.text(this, title, 22f, 800))
+        if (sub != null) p.addView(D.text(this, sub, 14f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+    }
+
+    private fun optionRow(p: LinearLayout, values: List<Int>, selected: Int, label: (Int) -> String, onPick: (Int) -> Unit) {
+        val row = D.horizontal(this)
+        values.forEachIndexed { i, v ->
+            row.addView(D.chip(this, label(v), v == selected) { onPick(v) },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(8) })
+        }
+        p.addView(row, D.lp(-1, -2, dp(12)))
+    }
+
+    private fun sectionLabel(p: LinearLayout, s: String) {
+        p.addView(D.text(this, s.uppercase(), 11f, 800, D.TEXT3).apply { letterSpacing = 0.16f }, D.lp(-1, -2, dp(22)))
+    }
+
+    private fun openWindowSheet() {
+        openSheet { p ->
+            sheetTitle(p, "Умное окно",
+                "Телефон лежит на кровати и по датчику движения ловит поверхностный сон. Внутри окна будильник сработает в этот момент — так проснуться легче. Если момент не наступит, разбудит ровно ко времени подъёма.")
+            optionRow(p, listOf(0, 10, 20, 30), prefs.windowSetting, { if (it == 0) "Выкл" else "$it мин" }) { v ->
+                prefs.windowSetting = v
+                sheetRebuild?.invoke()
+                updateHome(false)
+                handler.postDelayed({ closeSheet() }, 280)
+            }
+            val w = prefs.windowSetting
+            if (w > 0 && homeWakeAt > 0) {
+                p.addView(D.text(this, "Разбужу между ${Fmt.hm(homeWakeAt - w * 60_000L)} и ${Fmt.hm(homeWakeAt)}", 15f, 700, D.GOLD),
+                    D.lp(-1, -2, dp(18)))
+            }
+        }
+    }
+
+    private fun openSettingsSheet() {
+        openSheet { p ->
+            sheetTitle(p, "Настройки", null)
+            sectionLabel(p, "Засыпаю примерно за")
+            optionRow(p, listOf(5, 10, 15, 20, 30), prefs.fallAsleepMin, { "$it мин" }) { v ->
+                prefs.fallAsleepMin = v
+                sheetRebuild?.invoke()
+                updateHome(true)
+            }
+            sectionLabel(p, "Отложить на")
+            optionRow(p, listOf(5, 10, 15), prefs.snoozeMin, { "$it мин" }) { v ->
+                prefs.snoozeMin = v
+                sheetRebuild?.invoke()
+            }
+            sectionLabel(p, "Проверка")
+            p.addView(D.ghostButton(this, "Тестовый звонок через 15 секунд") { startTest() }, D.lp(-1, -2, dp(12)))
+            p.addView(D.ghostButton(this, "Разрешения") {
+                closeSheet(immediate = true)
+                forceOnboarding = true
+                route()
+            }, D.lp(-1, -2, dp(10)))
+            val version = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+            p.addView(D.text(this, "Биоритм $version", 12f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }, D.lp(-1, -2, dp(18)))
+        }
+    }
+
+    private fun startTest() {
+        val run = {
+            if (AlarmScheduler.setAlarm(this, System.currentTimeMillis() + 15_000L, 0, test = true)) {
+                toast("Зазвонит через 15 секунд — заблокируй экран")
+                show(Screen.ARMED)
+            } else toast("Нужно разрешение на точные будильники")
+        }
+        if (prefs.nextFireAt > System.currentTimeMillis()) {
+            AlertDialog.Builder(this)
+                .setMessage("Тест заменит будильник на ${Fmt.hm(prefs.nextFireAt)}. Продолжить?")
+                .setPositiveButton("Да") { _, _ -> run() }
+                .setNegativeButton("Нет", null)
+                .show()
+        } else run()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

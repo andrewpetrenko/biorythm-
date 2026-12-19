@@ -2,26 +2,31 @@ package app.bioritm
 
 import android.app.Activity
 import android.graphics.Color
-import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Экран звонка: показывается поверх экрана блокировки и включает экран. */
+/** Экран звонка: «рассвет» поверх экрана блокировки, выключение свайпом. */
 class AlarmActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var clock: TextView
+    private lateinit var date: TextView
     private val tick = object : Runnable {
         override fun run() {
             clock.text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            date.text = SimpleDateFormat("EEEE, d MMMM", Locale("ru")).format(Date()).replaceFirstChar { it.uppercase() }
             handler.postDelayed(this, 5_000L)
         }
     }
@@ -31,48 +36,69 @@ class AlarmActivity : Activity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT < 35) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.TRANSPARENT
+        }
 
         if (!RingService.isRinging) { finish(); return }
-        RingService.onStopped = { runOnUiThread { finish() } }
+        RingService.onStopped = { runOnUiThread { finishWithFade() } }
 
-        val d = resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        val prefs = Prefs(this)
+        val root = FrameLayout(this)
+        root.addView(SunriseView(this), FrameLayout.LayoutParams(-1, -1))
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val col = D.vertical(this).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        root.addView(col, FrameLayout.LayoutParams(-1, -1))
+
+        val greeting = D.text(this,
+            if (prefs.smartTriggered) "Лёгкий сон — лучший момент проснуться" else "Доброе утро",
+            17f, 600, D.withAlpha(Color.WHITE, 0.85f)).apply { gravity = Gravity.CENTER }
+        clock = D.text(this, "", 96f, 200, Color.WHITE).apply {
             gravity = Gravity.CENTER
-            setBackgroundColor(Ui.BG)
-            setPadding(dp(32), dp(48), dp(32), dp(48))
+            setShadowLayer(D.dp(this@AlarmActivity, 18f), 0f, 0f, D.withAlpha(Color.BLACK, 0.25f))
         }
+        date = D.text(this, "", 16f, 500, D.withAlpha(Color.WHITE, 0.75f)).apply { gravity = Gravity.CENTER }
 
-        val hello = TextView(this).apply {
-            text = if (Prefs(this@AlarmActivity).smartTriggered) "Лёгкий сон — лучший момент" else "Доброе утро"
-            setTextColor(Ui.TEXT2)
-            textSize = 20f
-            gravity = Gravity.CENTER
-        }
-        clock = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 84f
-            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-            gravity = Gravity.CENTER
-        }
-        root.addView(hello)
-        root.addView(clock)
-
-        val dismiss = Ui.bigButton(this, "Выключить", Ui.ACCENT, Color.parseColor("#0F1220")) {
-            RingService.send(this, RingService.ACTION_DISMISS)
-            finish()
-        }
-        val snooze = Ui.bigButton(this, "Отложить на ${AlarmScheduler.SNOOZE_MIN} мин", Ui.CARD, Color.WHITE) {
+        val spacer = View(this)
+        val snooze = D.ghostButton(this, "Отложить · ${prefs.snoozeMin} мин") {
             RingService.send(this, RingService.ACTION_SNOOZE)
-            finish()
+            finishWithFade()
+        }.apply {
+            background = D.glass(this@AlarmActivity, 28f, 0.16f, 0.28f)
+            textSize = 16f
         }
-        root.addView(dismiss, LinearLayout.LayoutParams(-1, dp(72)).apply { topMargin = dp(64) })
-        root.addView(snooze, LinearLayout.LayoutParams(-1, dp(64)).apply { topMargin = dp(16) })
+        val slider = SlideToConfirmView(this, "Проведи, чтобы выключить") {
+            RingService.send(this, RingService.ACTION_DISMISS)
+            finishWithFade()
+        }
 
+        col.addView(View(this), LinearLayout.LayoutParams(1, D.dpi(this, 96)))
+        col.addView(greeting, D.lp(-1, -2))
+        col.addView(clock, D.lp(-1, -2, D.dpi(this, 10)))
+        col.addView(date, D.lp(-1, -2, D.dpi(this, 6)))
+        col.addView(spacer, LinearLayout.LayoutParams(1, 0, 1f))
+        col.addView(snooze, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        col.addView(slider, LinearLayout.LayoutParams(-1, D.dpi(this, 72)).apply {
+            topMargin = D.dpi(this@AlarmActivity, 18)
+            leftMargin = D.dpi(this@AlarmActivity, 24); rightMargin = D.dpi(this@AlarmActivity, 24)
+        })
+
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.systemBars()).bottom
+            else { @Suppress("DEPRECATION") insets.systemWindowInsetBottom }
+            col.setPadding(0, 0, 0, bottom + D.dpi(this, 32))
+            insets
+        }
         setContentView(root)
         handler.post(tick)
+        D.staggerIn(this, listOf(greeting, clock, date, snooze, slider), 200L, 90L)
+    }
+
+    private fun finishWithFade() {
+        window.decorView.animate().alpha(0f).setDuration(350).withEndAction { finish() }.start()
     }
 
     override fun onDestroy() {
@@ -84,6 +110,6 @@ class AlarmActivity : Activity() {
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        // Назад не выключает будильник — только кнопки
+        // «Назад» не выключает будильник
     }
 }

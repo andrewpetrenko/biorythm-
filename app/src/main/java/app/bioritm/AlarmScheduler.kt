@@ -11,7 +11,6 @@ import android.content.Intent
  */
 object AlarmScheduler {
     const val ACTION_FIRE = "app.bioritm.FIRE"
-    const val SNOOZE_MIN = 5
     private const val REQ_FIRE = 1
     private const val REQ_SHOW = 2
 
@@ -47,10 +46,14 @@ object AlarmScheduler {
     }
 
     /** Поставить будильник. windowMin > 0 — включить умное окно перед wakeAt. */
-    fun setAlarm(ctx: Context, wakeAt: Long, windowMin: Int): Boolean {
+    fun setAlarm(ctx: Context, wakeAt: Long, windowMin: Int, test: Boolean = false): Boolean {
         SleepTrackService.stop(ctx)
         val p = Prefs(ctx)
         p.clearAlarm()
+        p.alarmSetAt = System.currentTimeMillis()
+        p.trackStartAt = 0L
+        p.nightData = ""
+        p.isTest = test
         // Жёсткий будильник на конец окна ставится всегда — это страховка.
         if (!scheduleAt(ctx, wakeAt)) return false
         p.wakeAt = wakeAt
@@ -71,7 +74,7 @@ object AlarmScheduler {
         val p = Prefs(ctx)
         p.activeWindowMin = 0
         p.snoozed = true
-        scheduleAt(ctx, System.currentTimeMillis() + SNOOZE_MIN * 60_000L)
+        scheduleAt(ctx, System.currentTimeMillis() + p.snoozeMin * 60_000L)
     }
 
     fun cancel(ctx: Context) {

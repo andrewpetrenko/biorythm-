@@ -76,6 +76,7 @@ class SleepTrackService : Service(), SensorEventListener {
         override fun run() {
             minuteCounts.add(currentCount)
             currentCount = 0
+            Prefs(this@SleepTrackService).nightData = minuteCounts.joinToString(",")
             val now = System.currentTimeMillis()
             when {
                 now >= windowEnd -> stopSelf() // жёсткий будильник уже на подходе
@@ -101,6 +102,7 @@ class SleepTrackService : Service(), SensorEventListener {
         if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
         if (running) return START_REDELIVER_INTENT
         running = true
+        if (p.trackStartAt == 0L) p.trackStartAt = System.currentTimeMillis()
 
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bioritm:sleep").apply {

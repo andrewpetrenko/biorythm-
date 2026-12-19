@@ -104,7 +104,7 @@ class RingService : Service() {
             .setOngoing(true)
             .setFullScreenIntent(full, true)
             .setContentIntent(full)
-            .addAction(Notification.Action.Builder(icon, "Отложить ${AlarmScheduler.SNOOZE_MIN} мин", snooze).build())
+            .addAction(Notification.Action.Builder(icon, "Отложить ${Prefs(this).snoozeMin} мин", snooze).build())
             .addAction(Notification.Action.Builder(icon, "Выключить", dismiss).build())
             .build()
     }
@@ -169,6 +169,8 @@ class RingService : Service() {
     }
 
     private fun dismiss() {
+        val p = Prefs(this)
+        if (!p.isTest) p.saveMorningSnapshot(System.currentTimeMillis())
         AlarmScheduler.cancel(this)
         stopAll()
     }
