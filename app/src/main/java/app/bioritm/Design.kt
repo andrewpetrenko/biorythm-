@@ -29,8 +29,8 @@ object D {
     val GOLD = Color.parseColor("#FFC86E")
     val MOON = Color.parseColor("#F5E9C8")
     val TEXT = Color.WHITE
-    val TEXT2 = Color.parseColor("#B4BBD6")
-    val TEXT3 = Color.parseColor("#7A82A3")
+    val TEXT2 = Color.parseColor("#C9CFE4")
+    val TEXT3 = Color.parseColor("#99A1C2")
     val DANGER = Color.parseColor("#FF8F8F")
     val SUCCESS = Color.parseColor("#8FE3B5")
     val CORAL = Color.parseColor("#FF9F7A")

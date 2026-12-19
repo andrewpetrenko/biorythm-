@@ -36,15 +36,37 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 // ======================================================================
-// Ночное небо: градиент, мерцающие звёзды, редкие падающие звёзды
+// Небо: ночь со звёздами, а на главном экране — по времени суток
+// (рассвет, солнечный день, тёплый вечер). Плавно меняется в течение дня.
 // ======================================================================
 class StarfieldView(ctx: Context) : View(ctx) {
-    /** 0 — ночь, 1 — рассвет. */
+    /** 0 — ночь, 1 — рассвет (утренний экран после будильника). */
     var warmth = 0f
-        set(v) { field = v; shaderKey = -1f; invalidate() }
+        set(v) { field = v; invalidate() }
     /** Сколько затемнить (0..1), для ночного экрана. */
     var dim = 0f
         set(v) { field = v; invalidate() }
+    /** 0 — всегда ночь, 1 — небо по текущему времени. */
+    var auto = 0f
+        set(v) { field = v; invalidate() }
+
+    /** Ключевой кадр неба: минута суток, 3 цвета, звёзды, высота солнца (0 — верх, >1 — за горизонтом), облака, теплота солнца. */
+    private class K(val min: Int, val top: Int, val mid: Int, val bot: Int, val stars: Float, val sunY: Float, val clouds: Float, val warm: Float)
+
+    private val keys = listOf(
+        K(0, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f),
+        K(5 * 60, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f),
+        K(6 * 60 + 30, c("#262A66"), c("#7E4A80"), c("#D9826F"), 0.35f, 0.95f, 0.25f, 1f),
+        K(8 * 60 + 30, c("#2F4F9E"), c("#6F84C2"), c("#D99A84"), 0f, 0.66f, 0.55f, 0.6f),
+        K(12 * 60, c("#1D4BA3"), c("#3472CC"), c("#5B95DD"), 0f, 0.24f, 0.75f, 0f),
+        K(16 * 60 + 30, c("#1F4EA6"), c("#3A74C8"), c("#6797D6"), 0f, 0.42f, 0.7f, 0.2f),
+        K(18 * 60 + 30, c("#2E2F7A"), c("#9A4C78"), c("#D9733F"), 0.05f, 0.86f, 0.5f, 1f),
+        K(20 * 60, c("#121744"), c("#3E2A66"), c("#874461"), 0.55f, 1.15f, 0.2f, 1f),
+        K(21 * 60 + 30, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f),
+        K(24 * 60, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f)
+    )
+
+    private fun c(s: String) = Color.parseColor(s)
 
     private val rnd = Random(7)
     private val n = 120
@@ -53,47 +75,125 @@ class StarfieldView(ctx: Context) : View(ctx) {
     private val sr = FloatArray(n) { 0.6f + rnd.nextFloat() * 1.6f }
     private val sp = FloatArray(n) { rnd.nextFloat() * 6.28f }
     private val ss = FloatArray(n) { 0.4f + rnd.nextFloat() * 1.6f }
+    private val cloudX = FloatArray(6) { rnd.nextFloat() }
+    private val cloudY = FloatArray(6) { 0.08f + rnd.nextFloat() * 0.38f }
+    private val cloudS = FloatArray(6) { 0.7f + rnd.nextFloat() * 0.8f }
+    private val cloudV = FloatArray(6) { 0.004f + rnd.nextFloat() * 0.008f }
+
     private val bg = Paint()
-    private val star = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val star = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val sunGlow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val sun = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cloud = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val moon = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val vignette = Paint()
     private val streak = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
-    private var shaderKey = -1f
     private val density = ctx.resources.displayMetrics.density
     private var nextShootAt = SystemClock.uptimeMillis() + 4000L
     private var shootStart = 0L
     private var shootX = 0f
     private var shootY = 0f
+    private var shaderKey = ""
 
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { shaderKey = -1f }
+    /** Текущее «небо по времени»: интерполяция между ключевыми кадрами. */
+    private fun timeSky(): K {
+        val cal = java.util.Calendar.getInstance()
+        val m = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE) + cal.get(java.util.Calendar.SECOND) / 60f
+        var i = 0
+        while (i < keys.size - 2 && keys[i + 1].min <= m) i++
+        val a = keys[i]; val b = keys[i + 1]
+        val t = ((m - a.min) / (b.min - a.min).toFloat()).coerceIn(0f, 1f)
+        val e = D.EASE_IN_OUT.getInterpolation(t)
+        return K(m.toInt(), D.lerpColor(a.top, b.top, e), D.lerpColor(a.mid, b.mid, e), D.lerpColor(a.bot, b.bot, e),
+            D.lerp(a.stars, b.stars, e), D.lerp(a.sunY, b.sunY, e), D.lerp(a.clouds, b.clouds, e), D.lerp(a.warm, b.warm, e))
+    }
 
-    override fun onDraw(c: Canvas) {
+    override fun onDraw(cv: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
-        if (shaderKey != warmth) {
-            bg.shader = LinearGradient(0f, 0f, 0f, h,
-                intArrayOf(
-                    D.lerpColor(D.NIGHT_TOP, D.DAWN_TOP, warmth),
-                    D.lerpColor(D.NIGHT_MID, D.DAWN_MID, warmth),
-                    D.lerpColor(D.NIGHT_BOT, D.DAWN_BOT, warmth)
-                ), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        val ts = if (auto > 0f) timeSky() else null
+        val mix = auto
+        val nTop = D.lerpColor(D.NIGHT_TOP, D.DAWN_TOP, warmth)
+        val nMid = D.lerpColor(D.NIGHT_MID, D.DAWN_MID, warmth)
+        val nBot = D.lerpColor(D.NIGHT_BOT, D.DAWN_BOT, warmth)
+        val top = if (ts != null) D.lerpColor(nTop, ts.top, mix) else nTop
+        val mid = if (ts != null) D.lerpColor(nMid, ts.mid, mix) else nMid
+        val bot = if (ts != null) D.lerpColor(nBot, ts.bot, mix) else nBot
+        val starsA = (if (ts != null) D.lerp(1f, ts.stars, mix) else 1f) * (1f - warmth * 0.85f)
+        val daylight = 1f - starsA.coerceIn(0f, 1f)
+
+        val key = "$top,$mid,$bot,$w,$h"
+        if (key != shaderKey) {
+            bg.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(top, mid, bot), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
             glow.shader = RadialGradient(w * 0.85f, h * 0.08f, w * 0.9f,
-                intArrayOf(D.withAlpha(D.lerpColor(D.LAVENDER_DEEP, D.GOLD, warmth), 0.22f), Color.TRANSPARENT),
+                intArrayOf(D.withAlpha(D.lerpColor(D.LAVENDER_DEEP, D.GOLD, warmth), 0.22f * (1f - daylight)), Color.TRANSPARENT),
                 null, Shader.TileMode.CLAMP)
-            shaderKey = warmth
+            // Лёгкое затемнение снизу, чтобы белый текст читался и на светлом небе
+            vignette.shader = LinearGradient(0f, h * 0.45f, 0f, h,
+                Color.TRANSPARENT, D.withAlpha(Color.BLACK, 0.28f * daylight), Shader.TileMode.CLAMP)
+            shaderKey = key
         }
-        c.drawRect(0f, 0f, w, h, bg)
-        c.drawRect(0f, 0f, w, h, glow)
+        cv.drawRect(0f, 0f, w, h, bg)
+        cv.drawRect(0f, 0f, w, h, glow)
 
         val t = SystemClock.uptimeMillis() / 1000f
-        val starAlpha = (1f - warmth * 0.85f) * (1f - dim * 0.5f)
-        for (i in 0 until n) {
-            val a = 0.25f + 0.75f * (0.5f + 0.5f * sin(t * ss[i] + sp[i]))
-            star.alpha = (a * starAlpha * 255).toInt()
-            c.drawCircle(sx[i] * w, sy[i] * h * 0.8f, sr[i] * density * 0.9f, star)
+
+        // Солнце
+        if (ts != null && mix > 0f && ts.sunY < 1.3f) {
+            val dayFrac = ((ts.min - 390) / 780f).coerceIn(0f, 1f)          // 6:30 → 19:30
+            val sxp = w * (0.15f + 0.7f * dayFrac)
+            val syp = h * 0.55f * ts.sunY
+            val r = 46f * density
+            val sunCol = D.lerpColor(Color.parseColor("#FFF6DA"), Color.parseColor("#FFB25E"), ts.warm)
+            val gr = r * (4.2f + 0.3f * sin(t * 0.8f))
+            sunGlow.shader = RadialGradient(sxp, syp, gr,
+                intArrayOf(D.withAlpha(sunCol, 0.55f * mix), D.withAlpha(sunCol, 0.14f * mix), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
+            cv.drawCircle(sxp, syp, gr, sunGlow)
+            sun.color = D.withAlpha(sunCol, mix)
+            cv.drawCircle(sxp, syp, r, sun)
         }
 
-        // Падающая звезда раз в ~10–20 секунд
+        // Облака — медленно плывут
+        if (ts != null && mix > 0f && ts.clouds > 0.01f) {
+            for (i in cloudX.indices) {
+                val x = ((cloudX[i] + t * cloudV[i] * 0.1f) % 1.3f - 0.15f) * w
+                val y = cloudY[i] * h
+                val s = cloudS[i] * 38f * density
+                cloud.alpha = (ts.clouds * mix * 0.16f * 255).toInt()
+                cv.drawOval(x - s * 1.6f, y - s * 0.45f, x + s * 1.6f, y + s * 0.45f, cloud)
+                cv.drawCircle(x - s * 0.5f, y - s * 0.25f, s * 0.55f, cloud)
+                cv.drawCircle(x + s * 0.35f, y - s * 0.35f, s * 0.7f, cloud)
+            }
+        }
+
+        // Звёзды
+        val sa = starsA * (1f - dim * 0.5f)
+        if (sa > 0.02f) {
+            for (i in 0 until n) {
+                val a = 0.25f + 0.75f * (0.5f + 0.5f * sin(t * ss[i] + sp[i]))
+                star.alpha = (a * sa * 255).toInt()
+                cv.drawCircle(sx[i] * w, sy[i] * h * 0.8f, sr[i] * density * 0.9f, star)
+            }
+        }
+
+        // Луна на главном экране ночью
+        if (ts != null && mix > 0f && ts.stars > 0.5f) {
+            val mx = w * 0.82f; val my = h * 0.1f; val mr = 15f * density
+            val ma = ((ts.stars - 0.5f) * 2f).coerceIn(0f, 1f) * mix
+            moon.shader = RadialGradient(mx, my, mr * 4f, intArrayOf(D.withAlpha(D.MOON, 0.22f * ma), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+            cv.drawCircle(mx, my, mr * 4f, moon)
+            moon.shader = null
+            moon.color = D.withAlpha(D.MOON, ma)
+            val p = android.graphics.Path().apply { addCircle(mx, my, mr, android.graphics.Path.Direction.CW) }
+            val cut = android.graphics.Path().apply { addCircle(mx + mr * 0.55f, my - mr * 0.35f, mr * 0.88f, android.graphics.Path.Direction.CW) }
+            p.op(cut, android.graphics.Path.Op.DIFFERENCE)
+            cv.drawPath(p, moon)
+        }
+
+        // Падающая звезда раз в 10–20 секунд, только в темноте
         val now = SystemClock.uptimeMillis()
-        if (now > nextShootAt && shootStart == 0L && warmth < 0.5f) {
+        if (now > nextShootAt && shootStart == 0L && sa > 0.6f) {
             shootStart = now
             shootX = w * (0.3f + rnd.nextFloat() * 0.6f)
             shootY = h * (0.05f + rnd.nextFloat() * 0.25f)
@@ -109,11 +209,12 @@ class StarfieldView(ctx: Context) : View(ctx) {
                 val hy = shootY + p * 130f * density
                 streak.strokeWidth = 2f * density
                 streak.shader = LinearGradient(hx, hy, hx + len, hy - len * 0.5f,
-                    D.withAlpha(Color.WHITE, (1f - p) * 0.9f), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-                c.drawLine(hx, hy, hx + len, hy - len * 0.5f, streak)
+                    D.withAlpha(Color.WHITE, (1f - p) * 0.9f * sa), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                cv.drawLine(hx, hy, hx + len, hy - len * 0.5f, streak)
             }
         }
-        if (dim > 0f) c.drawColor(D.withAlpha(Color.BLACK, dim * 0.55f))
+        if (daylight > 0.05f) cv.drawRect(0f, 0f, w, h, vignette)
+        if (dim > 0f) cv.drawColor(D.withAlpha(Color.BLACK, dim * 0.55f))
         postInvalidateDelayed(33L)
     }
 }
@@ -926,5 +1027,79 @@ class WaveformView(ctx: Context) : View(ctx) {
             val h = maxOf(1.5f * d, env[i] * (height / 2f - 2f * d))
             c.drawLine(x, cy - h, x, cy + h, if (i / env.size.toFloat() <= progress) on else off)
         }
+    }
+}
+
+// ======================================================================
+// Шторка, которую можно смахнуть вниз
+// ======================================================================
+class SheetPanel(
+    ctx: Context,
+    private val onDrag: (Float) -> Unit,
+    private val onDismiss: () -> Unit,
+    private val onSettle: () -> Unit
+) : LinearLayout(ctx) {
+    var scroll: android.widget.ScrollView? = null
+    private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private val density = ctx.resources.displayMetrics.density
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var tracker: android.view.VelocityTracker? = null
+
+    init { orientation = VERTICAL }
+
+    private fun canStartDrag(dx: Float, dy: Float) =
+        dy > slop && dy > abs(dx) * 1.2f && scroll?.canScrollVertically(-1) != true
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.rawX; downY = e.rawY; dragging = false
+                tracker?.recycle()
+                tracker = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                tracker?.addMovement(e)
+                if (canStartDrag(e.rawX - downX, e.rawY - downY)) {
+                    dragging = true
+                    downY = e.rawY
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        tracker?.addMovement(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> return true
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging) {
+                    if (canStartDrag(e.rawX - downX, e.rawY - downY)) { dragging = true; downY = e.rawY } else return true
+                }
+                val ty = max(0f, e.rawY - downY)
+                translationY = ty
+                onDrag(if (height > 0) ty / height else 0f)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val vt = tracker
+                vt?.computeCurrentVelocity(1000)
+                val v = vt?.yVelocity ?: 0f
+                vt?.recycle(); tracker = null
+                if (dragging && (translationY > height * 0.25f || v > 1100f * density)) {
+                    onDismiss()
+                } else {
+                    animate().translationY(0f).setDuration(260).setInterpolator(OvershootInterpolator(0.8f)).start()
+                    onSettle()
+                }
+                dragging = false
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
     }
 }

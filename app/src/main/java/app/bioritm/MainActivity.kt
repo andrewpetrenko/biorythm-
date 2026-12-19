@@ -48,7 +48,6 @@ class MainActivity : Activity() {
     private var wave: CycleWaveView? = null
     private var chipsRow: LinearLayout? = null
     private var waveHint: TextView? = null
-    private var windowValue: TextView? = null
     private var cta: TextView? = null
     private var homeWakeAt = 0L
 
@@ -64,7 +63,7 @@ class MainActivity : Activity() {
 
     // Шторка
     private var sheet: FrameLayout? = null
-    private var sheetPanel: LinearLayout? = null
+    private var sheetPanel: SheetPanel? = null
     private var sheetRebuild: (() -> Unit)? = null
 
     private fun dp(v: Int) = D.dpi(this, v)
@@ -194,7 +193,8 @@ class MainActivity : Activity() {
         }
         animateSky(
             warmth = if (s == Screen.MORNING) 1f else 0f,
-            dim = if (s == Screen.ARMED) 0.7f else 0f
+            dim = if (s == Screen.ARMED) 0.7f else 0f,
+            auto = if (s == Screen.HOME || s == Screen.STATS || s == Screen.NIGHT) 1f else 0f
         )
     }
 
@@ -210,15 +210,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun animateSky(warmth: Float, dim: Float) {
+    private fun animateSky(warmth: Float, dim: Float, auto: Float) {
         val w0 = sky.warmth
         val d0 = sky.dim
+        val a0 = sky.auto
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1200; interpolator = D.EASE_IN_OUT
             addUpdateListener {
                 val t = it.animatedValue as Float
                 sky.warmth = D.lerp(w0, warmth, t)
                 sky.dim = D.lerp(d0, dim, t)
+                sky.auto = D.lerp(a0, auto, t)
             }
             start()
         }
@@ -353,7 +355,7 @@ class MainActivity : Activity() {
     private fun buildHome(): View {
         val frame = FrameLayout(this)
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
-        val col = D.vertical(this).apply { setPadding(dp(20), dp(8), dp(20), dp(170)) }
+        val col = D.vertical(this).apply { setPadding(dp(20), dp(8), dp(20), dp(120)) }
         scroll.addView(col)
         frame.addView(scroll, FrameLayout.LayoutParams(-1, -1))
 
@@ -384,10 +386,12 @@ class MainActivity : Activity() {
         val dialHint = D.text(this, "Тяни солнце по кругу, чтобы выбрать время подъёма", 12f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }
         col.addView(dialHint, D.lp(-1, -2, dp(2)))
 
-        // Циклы
+        // Время сна
+        val chipsTitle = D.text(this, "ВРЕМЯ СНА", 11f, 800, D.TEXT2).apply { letterSpacing = 0.16f }
+        col.addView(chipsTitle, D.lp(-1, -2, dp(18)))
         val chips = D.horizontal(this)
         chipsRow = chips
-        col.addView(chips, D.lp(-1, -2, dp(16)))
+        col.addView(chips, D.lp(-1, -2, dp(8)))
 
         // Волна сна
         val card = D.vertical(this).apply {
@@ -410,29 +414,16 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(26), dp(20), dp(16))
             background = android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.TRANSPARENT, D.withAlpha(D.NIGHT_BOT, 0.92f), D.NIGHT_BOT)
+                intArrayOf(Color.TRANSPARENT, D.withAlpha(Color.BLACK, 0.18f), D.withAlpha(Color.BLACK, 0.32f))
             )
         }
-        val windowRow = D.horizontal(this).apply {
-            background = D.glass(this@MainActivity, 20f)
-            setPadding(dp(16), dp(12), dp(10), dp(12))
-            D.pressable(this, 0.98f)
-            setOnClickListener { openWindowSheet() }
-        }
-        windowRow.addView(IconView(this, IconView.Kind.MOON_SMALL, D.LAVENDER), LinearLayout.LayoutParams(dp(24), dp(24)))
-        windowRow.addView(D.text(this, "Умное окно", 15f, 700).apply { setPadding(dp(10), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-        val wval = D.text(this, "", 14f, 600, D.LAVENDER)
-        windowValue = wval
-        windowRow.addView(wval)
-        windowRow.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(24), dp(24)))
-        bar.addView(windowRow, D.lp(-1, -2))
         val button = D.primaryButton(this, "") { armAlarm() }
         cta = button
-        bar.addView(button, D.lp(-1, dp(60), dp(12)))
+        bar.addView(button, D.lp(-1, dp(60)))
         frame.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         updateHome(false)
-        D.staggerIn(this, listOf<View>(header, seg, dv, dialHint, chips, card))
+        D.staggerIn(this, listOf<View>(header, seg, dv, dialHint, chipsTitle, chips, card))
         bar.translationY = dp(160).toFloat()
         bar.animate().translationY(0f).setStartDelay(260).setDuration(700).setInterpolator(D.EASE_OUT).start()
         startTicker(30_000L) { if (prefs.mode == 1) updateHome(false) }
@@ -469,7 +460,7 @@ class MainActivity : Activity() {
         homeWakeAt = wakeAt
 
         dv.setValues(Fmt.minOfDay(bedAt), Fmt.minOfDay(wakeAt), fall, cyc, animate)
-        dv.setCenter(if (mode == 0) "ПОДЪЁМ" else "ПРОСНЁШЬСЯ В", Fmt.hm(wakeAt), "${Fmt.cycles(cyc)} · ${Fmt.duration(cyc * 90)}")
+        dv.setCenter(if (mode == 0) "ПОДЪЁМ" else "ПРОСНЁШЬСЯ В", Fmt.hm(wakeAt), "${Fmt.duration(cyc * 90)} сна")
 
         chipsRow?.let { row ->
             row.removeAllViews()
@@ -478,20 +469,15 @@ class MainActivity : Activity() {
                 val tooLate = mode == 0 && bed < now - 5 * 60_000L
                 val hours = n * 1.5
                 val hoursText = if (n % 2 == 0) "${(n * 3) / 2} ч" else "${hours.toString().replace('.', ',')} ч"
-                val num = "$n"
-                val label = android.text.SpannableString("$num\n$hoursText").apply {
-                    setSpan(android.text.style.AbsoluteSizeSpan(20, true), 0, num.length, 0)
-                    setSpan(android.text.style.AbsoluteSizeSpan(12, true), num.length + 1, length, 0)
-                }
-                val chip = D.chip(this, label, n == cyc) {
-                    if (tooLate) toast("Уже не успеть ${Fmt.cycles(n)} — выбери меньше или «Лечь сейчас»")
+                val chip = D.chip(this, hoursText, n == cyc) {
+                    if (tooLate) toast("Уже не успеть $hoursText сна — выбери меньше или «Лечь сейчас»")
                     else {
                         prefs.cyclesSetting = n
                         updateHome(true)
                     }
                 }
-                chip.setLineSpacing(0f, 1.0f)
-                chip.setPadding(0, dp(10), 0, dp(10))
+                chip.textSize = 16f
+                chip.setPadding(0, dp(14), 0, dp(14))
                 chip.alpha = if (tooLate) 0.35f else 1f
                 row.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { if (n > 3) leftMargin = dp(8) })
             }
@@ -506,8 +492,6 @@ class MainActivity : Activity() {
         waveHint?.setTextColor(if (late) D.DANGER else D.GOLD)
         wave?.set(cyc, fall, "лёг ${Fmt.hm(bedAt)}", "подъём ${Fmt.hm(wakeAt)}")
 
-        val w = prefs.windowSetting
-        windowValue?.text = if (w == 0) "Выкл" else "$w мин · с ${Fmt.hm(wakeAt - w * 60_000L)}"
         cta?.text = "Поставить на ${Fmt.hm(wakeAt)}"
     }
 
@@ -801,7 +785,11 @@ class MainActivity : Activity() {
             setOnClickListener { closeSheet() }
         }
         layer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
-        val panel = D.vertical(this).apply {
+        val panel = SheetPanel(this,
+            onDrag = { p -> scrim.alpha = 0.55f * (1f - p).coerceIn(0f, 1f) },
+            onDismiss = { closeSheet() },
+            onSettle = { scrim.animate().alpha(0.55f).setDuration(200).start() }
+        ).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.parseColor("#151A3C"))
                 val r = D.dp(this@MainActivity, 30f)
@@ -822,6 +810,7 @@ class MainActivity : Activity() {
         val inner = D.vertical(this)
         sheetScroll.addView(inner)
         panel.addView(sheetScroll, LinearLayout.LayoutParams(-1, -2))
+        panel.scroll = sheetScroll
         layer.setPadding(0, stage.paddingTop + dp(48), 0, 0)
         val rebuild = {
             inner.removeAllViews()
@@ -867,27 +856,16 @@ class MainActivity : Activity() {
         p.addView(D.text(this, s.uppercase(), 11f, 800, D.TEXT3).apply { letterSpacing = 0.16f }, D.lp(-1, -2, dp(22)))
     }
 
-    private fun openWindowSheet() {
+    private fun openSettingsSheet() {
         openSheet { p ->
-            sheetTitle(p, "Умное окно",
-                "Телефон лежит на кровати и по датчику движения ловит поверхностный сон. Внутри окна будильник сработает в этот момент — так проснуться легче. Если момент не наступит, разбудит ровно ко времени подъёма.")
+            sheetTitle(p, "Настройки", null)
+            sectionLabel(p, "Умное окно")
+            p.addView(D.text(this, "Телефон на кровати ловит поверхностный сон по движениям. Внутри окна будильник сработает в этот момент — так проснуться легче. Не поймал — разбудит ровно ко времени подъёма.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
             optionRow(p, listOf(0, 10, 20, 30), prefs.windowSetting, { if (it == 0) "Выкл" else "$it мин" }) { v ->
                 prefs.windowSetting = v
                 sheetRebuild?.invoke()
                 updateHome(false)
-                handler.postDelayed({ closeSheet() }, 280)
             }
-            val w = prefs.windowSetting
-            if (w > 0 && homeWakeAt > 0) {
-                p.addView(D.text(this, "Разбужу между ${Fmt.hm(homeWakeAt - w * 60_000L)} и ${Fmt.hm(homeWakeAt)}", 15f, 700, D.GOLD),
-                    D.lp(-1, -2, dp(18)))
-            }
-        }
-    }
-
-    private fun openSettingsSheet() {
-        openSheet { p ->
-            sheetTitle(p, "Настройки", null)
             sectionLabel(p, "Звонок")
             optionRow(p, listOf(0, 1, 2), prefs.soundMode, { when (it) { 0 -> "Звук + вибро"; 1 -> "Звук"; else -> "Вибро" } }) { v ->
                 prefs.soundMode = v
