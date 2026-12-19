@@ -10,7 +10,8 @@ import android.graphics.drawable.Icon
 
 object Notifs {
     const val CH_RING = "ring"
-    const val CH_TRACK = "track"
+    /** Новый канал «статус»: обычная важность без звука — иначе Pixel прячет значок «тихих» уведомлений. */
+    const val CH_TRACK = "status"
     const val ID_RING = 10
     const val ID_TRACK = 11
 
@@ -23,10 +24,14 @@ object Notifs {
             setBypassDnd(true)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         }
-        val track = NotificationChannel(CH_TRACK, "Статус будильника", NotificationManager.IMPORTANCE_LOW).apply {
+        val track = NotificationChannel(CH_TRACK, "Статус будильника", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "Значок в строке состояния, пока будильник включён"
             setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         }
+        try { nm.deleteNotificationChannel("track") } catch (_: Exception) {}
         nm.createNotificationChannel(ring)
         nm.createNotificationChannel(track)
     }

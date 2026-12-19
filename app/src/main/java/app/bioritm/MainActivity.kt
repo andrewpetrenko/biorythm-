@@ -116,6 +116,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (!RingService.isRinging && !SleepTrackService.running) Notifs.showStatus(this)
         route()
     }
 
@@ -474,7 +475,7 @@ class MainActivity : Activity() {
         homeWakeAt = wakeAt
 
         dv.setValues(Fmt.minOfDay(bedAt), Fmt.minOfDay(wakeAt), fall, cyc, animate)
-        dv.setCenter("СОН", Fmt.duration(cyc * 90), "тяни солнце по кругу")
+        dv.setCenter("СОН", Fmt.duration(cyc * 90), "")
 
         chipsRow?.let { row ->
             row.removeAllViews()

@@ -326,7 +326,8 @@ class WakeDialView(ctx: Context) : View(ctx) {
         val lr = tickR - 22f * d
         for ((h, s) in listOf(0 to "00", 6 to "06", 12 to "12", 18 to "18")) {
             val a = Math.toRadians((h * 15 - 90).toDouble())
-            c.drawText(s, cx + (lr * cos(a)).toFloat(), cy + (lr * sin(a)).toFloat() + 4f * d, label)
+            val lfm = label.fontMetrics
+            c.drawText(s, cx + (lr * cos(a)).toFloat(), cy + (lr * sin(a)).toFloat() - (lfm.ascent + lfm.descent) / 2f, label)
         }
 
         // Дуга сна
@@ -371,25 +372,30 @@ class WakeDialView(ctx: Context) : View(ctx) {
             drawHandle(c, cx, cy, r, norm(bed + total * reveal), true, ringW, ha)
         }
 
-        // Центр
-        center.typeface = D.font(context, 700)
-        center.textSize = 11f * d
-        center.letterSpacing = 0.18f
-        center.color = D.TEXT3
-        c.drawText(topLabel, cx, cy - 40f * d, center)
-        center.letterSpacing = 0f
+        // Центр: большая надпись ровно по горизонтальной оси круга
         center.typeface = D.font(context, 300)
         center.textSize = 46f * d
         // Не заходим на подписи 18 и 06: ширина — внутри круга подписей с запасом
         val maxW = 2f * (lr - 22f * d)
         val tw = center.measureText(bigLabel)
         if (tw > maxW) center.textSize = center.textSize * maxW / tw
+        val fm = center.fontMetrics
+        val bigBase = cy - (fm.ascent + fm.descent) / 2f
         center.color = Color.WHITE
-        c.drawText(bigLabel, cx, cy + 16f * d, center)
-        center.typeface = D.font(context, 600)
-        center.textSize = 12f * d
+        c.drawText(bigLabel, cx, bigBase, center)
+        val bigTop = bigBase + fm.ascent * 0.72f
+
+        center.typeface = D.font(context, 700)
+        center.textSize = 11f * d
+        center.letterSpacing = 0.18f
         center.color = D.TEXT3
-        c.drawText(smallLabel, cx, cy + 44f * d, center)
+        c.drawText(topLabel, cx, bigTop - 14f * d, center)
+        center.letterSpacing = 0f
+        if (smallLabel.isNotEmpty()) {
+            center.typeface = D.font(context, 600)
+            center.textSize = 12f * d
+            c.drawText(smallLabel, cx, bigBase + 28f * d, center)
+        }
     }
 
     private fun drawHandle(c: Canvas, cx: Float, cy: Float, r: Float, min: Float, isWake: Boolean, ringW: Float, alpha: Float) {
