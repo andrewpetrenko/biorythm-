@@ -208,6 +208,7 @@ class RingService : Service() {
         if (!p.isTest) {
             p.saveMorningSnapshot(System.currentTimeMillis())
             try { History.add(this, History.fromPrefs(p)) } catch (_: Exception) {}
+            HcSync.schedule(this, p.mDismissedAt, 0, 5)
         }
         AlarmScheduler.cancel(this)
         stopAll()

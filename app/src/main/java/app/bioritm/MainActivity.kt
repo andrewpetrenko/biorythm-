@@ -146,7 +146,24 @@ class MainActivity : Activity() {
         }
         if (!RingService.isRinging && !SleepTrackService.running) Notifs.showStatus(this)
         route()
-        checkHealth(force = false)
+        checkHealth(force = watchMissingHere())
+    }
+
+    /** На утреннем экране или экране ночи ждём данные часов. */
+    private fun watchMissingHere(): Boolean {
+        if (!hcConnected) return false
+        val id = when (current) {
+            Screen.MORNING -> prefs.mDismissedAt
+            Screen.NIGHT -> nightId
+            else -> return false
+        }
+        val n = History.get(this, id) ?: return false
+        return n.watch == null && System.currentTimeMillis() - n.wakeAt < 6 * 3_600_000L
+    }
+
+    private fun openMiFitness() {
+        val i = listOf("com.xiaomi.wearable", "com.mi.health").firstNotNullOfOrNull { packageManager.getLaunchIntentForPackage(it) }
+        if (i == null || !openSettings(i)) toast("Не нашёл Mi Fitness на телефоне")
     }
 
     private fun bg(work: () -> Unit, ui: () -> Unit) {
@@ -157,7 +174,10 @@ class MainActivity : Activity() {
     }
 
     /** Проверить подключение часов и подтянуть свежие ночи из Health Connect. */
-    private fun checkHealth(force: Boolean) {
+    private var forceRebuild = false
+
+    private fun checkHealth(force: Boolean, rebuild: Boolean = false) {
+        forceRebuild = rebuild
         if (hcSyncing) return
         hcSyncing = true
         var changed = false
@@ -171,7 +191,7 @@ class MainActivity : Activity() {
         }) {
             hcSyncing = false
             sheetRebuild?.invoke()
-            if (changed || force) when (current) {
+            if (changed || forceRebuild) when (current) {
                 Screen.STATS, Screen.NIGHT, Screen.MORNING -> rebuildInPlace()
                 else -> {}
             }
@@ -802,7 +822,11 @@ class MainActivity : Activity() {
         History.get(this, prefs.mDismissedAt)?.watch?.let { wd ->
             col.addView(watchCard(wd), D.lp(-1, -2, dp(12)))
         } ?: run {
-            if (hcConnected) col.addView(D.text(this, "Данные с часов появятся после синхронизации Mi Fitness — открой его, и они подтянутся сюда.", 12f, 500, D.withAlpha(Color.WHITE, 0.7f)), D.lp(-1, -2, dp(10)))
+            if (hcConnected) {
+                col.addView(D.text(this, "Жду данные с часов: они придут, когда Mi Fitness синхронизируется. Можно открыть его сейчас — вернёшься, и всё подтянется само.", 12f, 500, D.withAlpha(Color.WHITE, 0.75f)), D.lp(-1, -2, dp(10)))
+                col.addView(D.ghostButton(this, "Открыть Mi Fitness") { openMiFitness() }, D.lp(-1, -2, dp(8)))
+                startTicker(45_000L) { if (watchMissingHere()) checkHealth(force = true) else stopTicker() }
+            }
         }
 
         // График
@@ -1405,7 +1429,9 @@ class MainActivity : Activity() {
             hc.addView(D.ghostButton(this, "Подключить часы") { requestHealth() }, D.lp(-1, -2, dp(10)))
             col.addView(hc, D.lp(-1, -2, dp(12))); anim.add(hc)
         } else if (hcConnected) {
-            col.addView(D.text(this, "Данных с часов за эту ночь нет. Открой Mi Fitness, чтобы часы синхронизировались.", 12f, 500, D.TEXT3), D.lp(-1, -2, dp(12)))
+            col.addView(D.text(this, "Данных с часов за эту ночь пока нет — они придут после синхронизации Mi Fitness.", 12f, 500, D.TEXT3), D.lp(-1, -2, dp(12)))
+            col.addView(D.ghostButton(this, "Открыть Mi Fitness") { openMiFitness() }, D.lp(-1, -2, dp(8)))
+            startTicker(45_000L) { if (watchMissingHere()) checkHealth(force = true) else stopTicker() }
         }
 
         // Спокойный / беспокойный
@@ -1616,7 +1642,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 20) {
             hcConnected = false
-            checkHealth(force = true)
+            checkHealth(force = true, rebuild = true)
             return
         }
         if (requestCode == 10 && resultCode == RESULT_OK && data != null) {
@@ -1730,11 +1756,14 @@ class MainActivity : Activity() {
     }
 
     private fun requestHealth() {
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(HealthLink.requestIntent(this), 20)
-        } catch (e: Exception) {
-            if (!openSettings(HealthLink.settingsIntent())) toast("Не удалось открыть Health Connect")
+        var bgOk = false
+        bg({ bgOk = HealthLink.backgroundSupported(this) }) {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(HealthLink.requestIntent(this, bgOk), 20)
+            } catch (e: Exception) {
+                if (!openSettings(HealthLink.settingsIntent())) toast("Не удалось открыть Health Connect")
+            }
         }
     }
 

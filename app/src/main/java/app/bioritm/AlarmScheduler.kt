@@ -109,6 +109,7 @@ object AlarmScheduler {
         if (save) {
             p.saveMorningSnapshot(System.currentTimeMillis())
             try { History.add(ctx, History.fromPrefs(p)) } catch (_: Exception) {}
+            HcSync.schedule(ctx, p.mDismissedAt, 0, 5)
         }
         p.freeSleep = false
         SleepTrackService.stop(ctx)

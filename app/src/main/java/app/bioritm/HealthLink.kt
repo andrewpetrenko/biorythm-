@@ -3,6 +3,7 @@ package app.bioritm
 import android.content.Context
 import android.content.Intent
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.HeartRateRecord
@@ -102,8 +103,17 @@ object HealthLink {
 
     fun connected(ctx: Context) = granted(ctx).contains(SLEEP_PERM)
 
-    fun requestIntent(ctx: Context): Intent =
-        PermissionController.createRequestPermissionResultContract().createIntent(ctx, PERMS)
+    const val BG_PERM = "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
+
+    /** Можно ли читать данные в фоне (новые версии Health Connect). Вызывать не на главном потоке. */
+    fun backgroundSupported(ctx: Context): Boolean = try {
+        available(ctx) && client(ctx).features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND) ==
+            HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+    } catch (e: Throwable) { false }
+
+    fun requestIntent(ctx: Context, withBackground: Boolean): Intent =
+        PermissionController.createRequestPermissionResultContract()
+            .createIntent(ctx, if (withBackground) PERMS + BG_PERM else PERMS)
 
     fun settingsIntent(): Intent = Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)
 
