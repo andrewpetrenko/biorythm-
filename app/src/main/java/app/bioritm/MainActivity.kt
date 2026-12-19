@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private var hcAvailable = false
     private var hcConnected = false
     private var hcSyncing = false
+    private var hcBgMissing = false
 
     // Плеер клипов храпа
     private var player: android.media.MediaPlayer? = null
@@ -184,6 +185,7 @@ class MainActivity : Activity() {
         bg({
             hcAvailable = HealthLink.available(this)
             hcConnected = hcAvailable && HealthLink.connected(this)
+            hcBgMissing = hcConnected && HealthLink.backgroundSupported(this) && !HealthLink.granted(this).contains(HealthLink.BG_PERM)
             if (hcConnected && (force || System.currentTimeMillis() - prefs.lastHcSync > 20 * 60_000L)) {
                 changed = HealthLink.sync(this, 30)
                 prefs.lastHcSync = System.currentTimeMillis()
@@ -1003,6 +1005,10 @@ class MainActivity : Activity() {
                     openSettings(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")))
                 }, D.lp(-1, -2, dp(10)))
                 hcConnected -> {
+                    if (hcBgMissing) {
+                        p.addView(D.text(this, "Разреши чтение в фоне — тогда после будильника данные с часов подтянутся сами, даже если не открывать приложение.", 13f, 600, D.GOLD), D.lp(-1, -2, dp(10)))
+                        p.addView(D.primaryButton(this, "Разрешить обновление в фоне") { requestHealth() }, D.lp(-1, dp(52), dp(8)))
+                    }
                     p.addView(D.ghostButton(this, if (hcSyncing) "Обновляю…" else "Обновить данные с часов") { checkHealth(force = true); sheetRebuild?.invoke() }, D.lp(-1, -2, dp(10)))
                     p.addView(D.ghostButton(this, "Настройки Health Connect") { openSettings(HealthLink.settingsIntent()) }, D.lp(-1, -2, dp(8)))
                 }
