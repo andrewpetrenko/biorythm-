@@ -56,6 +56,12 @@ class Prefs(context: Context) {
     var askedMic: Boolean get() = bool("askedMic"); set(v) = put { putBoolean("askedMic", v) }
     /** Храп по минутам этой ночи. */
     var snoreData: String get() = sp.getString("snoreData", "") ?: ""; set(v) = put { putString("snoreData", v) }
+    /** 0 — мелодия и вибрация, 1 — только мелодия, 2 — только вибрация. */
+    var soundMode: Int get() = int("soundMode", 0); set(v) = put { putInt("soundMode", v) }
+    /** Выбранная мелодия; null — системная мелодия будильника. */
+    var alarmUri: String? get() = sp.getString("alarmUri", null); set(v) = put { putString("alarmUri", v) }
+    /** Нарастание громкости, секунд; 0 — сразу на полную. */
+    var rampSec: Int get() = int("rampSec", 60); set(v) = put { putInt("rampSec", v) }
     var askedNotif: Boolean get() = bool("askedNotif"); set(v) = put { putBoolean("askedNotif", v) }
 
     fun clearAlarm() = put {

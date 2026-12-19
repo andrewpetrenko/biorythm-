@@ -48,7 +48,8 @@ class AlarmActivity : Activity() {
 
         val prefs = Prefs(this)
         val root = FrameLayout(this)
-        root.addView(SunriseView(this), FrameLayout.LayoutParams(-1, -1))
+        val sunrise = SunriseView(this).apply { durationSec = prefs.rampSec.coerceAtLeast(20).toFloat() }
+        root.addView(sunrise, FrameLayout.LayoutParams(-1, -1))
 
         val col = D.vertical(this).apply { gravity = Gravity.CENTER_HORIZONTAL }
         root.addView(col, FrameLayout.LayoutParams(-1, -1))

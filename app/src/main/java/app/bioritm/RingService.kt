@@ -47,13 +47,20 @@ class RingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
-    private var volume = 0.08f
+    private var volume = 0.03f
+    private var rampStart = 0L
+    private var rampMs = 60_000L
+    private var vibStage = -1
 
+    /** Нарастание: громкость по кривой (t/T)^1.6 — на слух равномерно; вибрация в 3 ступени. */
     private val ramp = object : Runnable {
         override fun run() {
-            volume = (volume + 0.04f).coerceAtMost(1f)
+            val t = ((System.currentTimeMillis() - rampStart).toFloat() / rampMs).coerceIn(0f, 1f)
+            volume = 0.03f + 0.97f * Math.pow(t.toDouble(), 1.6).toFloat()
             try { player?.setVolume(volume, volume) } catch (_: Exception) {}
-            if (volume < 1f) handler.postDelayed(this, 2_500L)
+            val stage = when { t < 0.34f -> 0; t < 0.67f -> 1; else -> 2 }
+            if (stage != vibStage) applyVibration(stage)
+            if (t < 1f) handler.postDelayed(this, 500L)
         }
     }
 
@@ -70,8 +77,12 @@ class RingService : Service() {
         startForeground(Notifs.ID_RING, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         if (!isRinging) {
             isRinging = true
-            startSound()
-            startVibration()
+            val p = Prefs(this)
+            rampMs = p.rampSec * 1000L
+            rampStart = System.currentTimeMillis()
+            if (p.soundMode != 2) startSound()
+            if (p.soundMode != 1) startVibration()
+            if (rampMs > 0) handler.post(ramp) else { volume = 1f; player?.setVolume(1f, 1f) }
             handler.postDelayed(autoSnooze, AUTO_SNOOZE_MS)
             // Если экран включён и разблокирован, пробуем открыть экран будильника сразу
             try {
@@ -110,7 +121,8 @@ class RingService : Service() {
     }
 
     private fun alarmUri(): Uri? =
-        RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
+        Prefs(this).alarmUri?.let { Uri.parse(it) }
+            ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
 
@@ -131,11 +143,11 @@ class RingService : Service() {
                 mp.setAudioAttributes(attrs)
                 mp.setDataSource(this, uri)
                 mp.isLooping = true
-                mp.setVolume(volume, volume)
+                val v0 = if (rampMs > 0) volume else 1f
+                mp.setVolume(v0, v0)
                 mp.prepare()
                 mp.start()
                 player = mp
-                handler.postDelayed(ramp, 2_500L)
                 return
             } catch (_: Exception) {
                 // пробуем следующую мелодию
@@ -151,9 +163,32 @@ class RingService : Service() {
             getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         }
         vibrator = v
+        applyVibration(if (rampMs > 0) 0 else 2)
+    }
+
+    /** Ступень вибрации: 0 — мягкие короткие импульсы, 2 — сильные длинные. */
+    private fun applyVibration(stage: Int) {
+        vibStage = stage
+        val v = vibrator ?: return
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
-        @Suppress("DEPRECATION")
-        v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 700), 0), attrs)
+        val effect = if (v.hasAmplitudeControl()) {
+            when (stage) {
+                0 -> VibrationEffect.createWaveform(longArrayOf(0, 250, 1500), intArrayOf(0, 70, 0), 0)
+                1 -> VibrationEffect.createWaveform(longArrayOf(0, 450, 900), intArrayOf(0, 150, 0), 0)
+                else -> VibrationEffect.createWaveform(longArrayOf(0, 700, 600), intArrayOf(0, 255, 0), 0)
+            }
+        } else {
+            when (stage) {
+                0 -> VibrationEffect.createWaveform(longArrayOf(0, 200, 1500), 0)
+                1 -> VibrationEffect.createWaveform(longArrayOf(0, 400, 900), 0)
+                else -> VibrationEffect.createWaveform(longArrayOf(0, 700, 600), 0)
+            }
+        }
+        try {
+            v.cancel()
+            @Suppress("DEPRECATION")
+            v.vibrate(effect, attrs)
+        } catch (_: Exception) {}
     }
 
     private fun stopAll() {

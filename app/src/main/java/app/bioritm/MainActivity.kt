@@ -816,11 +816,16 @@ class MainActivity : Activity() {
         sheet = layer
         sheetPanel = panel
 
+        panel.addView(View(this).apply { background = D.solid(this@MainActivity, D.withAlpha(Color.WHITE, 0.25f), 3f) },
+            LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(14) })
+        val sheetScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
+        val inner = D.vertical(this)
+        sheetScroll.addView(inner)
+        panel.addView(sheetScroll, LinearLayout.LayoutParams(-1, -2))
+        layer.setPadding(0, stage.paddingTop + dp(48), 0, 0)
         val rebuild = {
-            panel.removeAllViews()
-            panel.addView(View(this).apply { background = D.solid(this@MainActivity, D.withAlpha(Color.WHITE, 0.25f), 3f) },
-                LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(14) })
-            build(panel)
+            inner.removeAllViews()
+            build(inner)
         }
         sheetRebuild = rebuild
         rebuild()
@@ -883,6 +888,33 @@ class MainActivity : Activity() {
     private fun openSettingsSheet() {
         openSheet { p ->
             sheetTitle(p, "Настройки", null)
+            sectionLabel(p, "Звонок")
+            optionRow(p, listOf(0, 1, 2), prefs.soundMode, { when (it) { 0 -> "Звук + вибро"; 1 -> "Звук"; else -> "Вибро" } }) { v ->
+                prefs.soundMode = v
+                sheetRebuild?.invoke()
+            }
+            if (prefs.soundMode != 2) {
+                val melody = D.horizontal(this).apply {
+                    background = D.glass(this@MainActivity, 18f, 0.06f, 0.12f)
+                    setPadding(dp(16), dp(14), dp(10), dp(14))
+                    D.pressable(this, 0.98f)
+                    setOnClickListener { pickMelody() }
+                }
+                melody.addView(D.text(this, "Мелодия", 15f, 700), LinearLayout.LayoutParams(0, -2, 1f))
+                melody.addView(D.text(this, melodyTitle(), 14f, 600, D.LAVENDER).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(180) })
+                melody.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(24), dp(24)))
+                p.addView(melody, D.lp(-1, -2, dp(10)))
+            }
+            sectionLabel(p, "Нарастание")
+            p.addView(D.text(this, when {
+                prefs.rampSec == 0 -> "Сразу на полную громкость и сильную вибрацию."
+                prefs.soundMode == 2 -> "Вибрация начинается мягкими импульсами и усиливается в три ступени."
+                else -> "Начинается почти шёпотом и плавно доходит до полной громкости. Рассвет на экране длится столько же."
+            }, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+            optionRow(p, listOf(0, 30, 60, 180, 300), prefs.rampSec, { when (it) { 0 -> "Выкл"; 30 -> "30 с"; else -> "${it / 60} мин" } }) { v ->
+                prefs.rampSec = v
+                sheetRebuild?.invoke()
+            }
             sectionLabel(p, "Засыпаю примерно за")
             optionRow(p, listOf(5, 10, 15, 20, 30), prefs.fallAsleepMin, { "$it мин" }) { v ->
                 prefs.fallAsleepMin = v
@@ -1391,6 +1423,43 @@ class MainActivity : Activity() {
         val stop = playerStop
         playerStop = null
         stop?.invoke()
+    }
+
+    private fun melodyTitle(): String {
+        val uri = prefs.alarmUri?.let { Uri.parse(it) }
+            ?: android.media.RingtoneManager.getActualDefaultRingtoneUri(this, android.media.RingtoneManager.TYPE_ALARM)
+            ?: return "Системная"
+        return try {
+            val t = android.media.RingtoneManager.getRingtone(this, uri)?.getTitle(this)
+            if (prefs.alarmUri == null) "Системная${if (t != null) " · $t" else ""}" else t ?: "Своя"
+        } catch (e: Exception) { "Системная" }
+    }
+
+    private fun pickMelody() {
+        val current = prefs.alarmUri?.let { Uri.parse(it) }
+            ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM)
+        val i = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+            .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_ALARM)
+            .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "Мелодия будильника")
+            .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, current)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, 10)
+        } catch (e: Exception) { toast("Не удалось открыть выбор мелодии") }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 10 && resultCode == RESULT_OK && data != null) {
+            val uri: Uri? = data.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            val isDefault = uri == null || uri == Settings.System.DEFAULT_ALARM_ALERT_URI
+            prefs.alarmUri = if (isDefault) null else uri.toString()
+            sheetRebuild?.invoke()
+        }
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
