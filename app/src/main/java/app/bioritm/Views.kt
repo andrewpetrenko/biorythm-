@@ -56,12 +56,12 @@ class StarfieldView(ctx: Context) : View(ctx) {
     private val keys = listOf(
         K(0, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f),
         K(5 * 60, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f),
-        K(6 * 60 + 30, c("#262A66"), c("#7E4A80"), c("#D9826F"), 0.35f, 0.95f, 0.25f, 1f),
-        K(8 * 60 + 30, c("#2F4F9E"), c("#6F84C2"), c("#D99A84"), 0f, 0.66f, 0.55f, 0.6f),
-        K(12 * 60, c("#1D4BA3"), c("#3472CC"), c("#5B95DD"), 0f, 0.24f, 0.75f, 0f),
-        K(16 * 60 + 30, c("#1F4EA6"), c("#3A74C8"), c("#6797D6"), 0f, 0.42f, 0.7f, 0.2f),
-        K(18 * 60 + 30, c("#2E2F7A"), c("#9A4C78"), c("#D9733F"), 0.05f, 0.86f, 0.5f, 1f),
-        K(20 * 60, c("#121744"), c("#3E2A66"), c("#874461"), 0.55f, 1.15f, 0.2f, 1f),
+        K(6 * 60 + 30, c("#151838"), c("#3A2448"), c("#6B3A44"), 0.35f, 0.95f, 0.25f, 1f),
+        K(8 * 60 + 30, c("#132654"), c("#2A3B6B"), c("#5A4458"), 0f, 0.66f, 0.5f, 0.6f),
+        K(12 * 60, c("#0E2A60"), c("#163D7C"), c("#1F4E8C"), 0f, 0.24f, 0.6f, 0f),
+        K(16 * 60 + 30, c("#102B60"), c("#1B3E77"), c("#2A4C7E"), 0f, 0.42f, 0.55f, 0.2f),
+        K(18 * 60 + 30, c("#181A48"), c("#43254A"), c("#6E3A2C"), 0.05f, 0.86f, 0.4f, 1f),
+        K(20 * 60, c("#0B0E2E"), c("#231A42"), c("#3E2238"), 0.55f, 1.15f, 0.15f, 1f),
         K(21 * 60 + 30, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f),
         K(24 * 60, D.NIGHT_TOP, D.NIGHT_MID, D.NIGHT_BOT, 1f, 1.4f, 0f, 1f)
     )
@@ -76,7 +76,7 @@ class StarfieldView(ctx: Context) : View(ctx) {
     private val sp = FloatArray(n) { rnd.nextFloat() * 6.28f }
     private val ss = FloatArray(n) { 0.4f + rnd.nextFloat() * 1.6f }
     private val cloudX = FloatArray(6) { rnd.nextFloat() }
-    private val cloudY = FloatArray(6) { 0.08f + rnd.nextFloat() * 0.38f }
+    private val cloudY = FloatArray(6) { 0.02f + rnd.nextFloat() * 0.16f }
     private val cloudS = FloatArray(6) { 0.7f + rnd.nextFloat() * 0.8f }
     private val cloudV = FloatArray(6) { 0.004f + rnd.nextFloat() * 0.008f }
 
@@ -138,20 +138,17 @@ class StarfieldView(ctx: Context) : View(ctx) {
 
         val t = SystemClock.uptimeMillis() / 1000f
 
-        // Солнце
+        // Солнце — только мягкое свечение у верхнего края, чтобы не мешать интерфейсу
         if (ts != null && mix > 0f && ts.sunY < 1.3f) {
             val dayFrac = ((ts.min - 390) / 780f).coerceIn(0f, 1f)          // 6:30 → 19:30
-            val sxp = w * (0.15f + 0.7f * dayFrac)
-            val syp = h * 0.55f * ts.sunY
-            val r = 46f * density
-            val sunCol = D.lerpColor(Color.parseColor("#FFF6DA"), Color.parseColor("#FFB25E"), ts.warm)
-            val gr = r * (4.2f + 0.3f * sin(t * 0.8f))
-            sunGlow.shader = RadialGradient(sxp, syp, gr,
-                intArrayOf(D.withAlpha(sunCol, 0.55f * mix), D.withAlpha(sunCol, 0.14f * mix), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
-            cv.drawCircle(sxp, syp, gr, sunGlow)
-            sun.color = D.withAlpha(sunCol, mix)
-            cv.drawCircle(sxp, syp, r, sun)
+            val sxp = w * (0.1f + 0.8f * dayFrac)
+            val vis = (1.25f - ts.sunY).coerceIn(0f, 1f)
+            val sunCol = D.lerpColor(Color.parseColor("#FFE9B0"), Color.parseColor("#FF9A55"), ts.warm)
+            val gr = w * (0.75f + 0.04f * sin(t * 0.8f))
+            sunGlow.shader = RadialGradient(sxp, -w * 0.08f, gr,
+                intArrayOf(D.withAlpha(sunCol, 0.30f * mix * vis), D.withAlpha(sunCol, 0.08f * mix * vis), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+            cv.drawRect(0f, 0f, w, gr, sunGlow)
         }
 
         // Облака — медленно плывут
@@ -160,7 +157,7 @@ class StarfieldView(ctx: Context) : View(ctx) {
                 val x = ((cloudX[i] + t * cloudV[i] * 0.1f) % 1.3f - 0.15f) * w
                 val y = cloudY[i] * h
                 val s = cloudS[i] * 38f * density
-                cloud.alpha = (ts.clouds * mix * 0.16f * 255).toInt()
+                cloud.alpha = (ts.clouds * mix * 0.07f * 255).toInt()
                 cv.drawOval(x - s * 1.6f, y - s * 0.45f, x + s * 1.6f, y + s * 0.45f, cloud)
                 cv.drawCircle(x - s * 0.5f, y - s * 0.25f, s * 0.55f, cloud)
                 cv.drawCircle(x + s * 0.35f, y - s * 0.35f, s * 0.7f, cloud)
@@ -298,7 +295,8 @@ class WakeDialView(ctx: Context) : View(ctx) {
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
         val w = MeasureSpec.getSize(wSpec)
-        setMeasuredDimension(w, w)
+        if (MeasureSpec.getMode(hSpec) == MeasureSpec.EXACTLY) setMeasuredDimension(w, MeasureSpec.getSize(hSpec))
+        else setMeasuredDimension(w, w)
     }
 
     override fun onDraw(c: Canvas) {
@@ -381,13 +379,16 @@ class WakeDialView(ctx: Context) : View(ctx) {
         c.drawText(topLabel, cx, cy - 40f * d, center)
         center.letterSpacing = 0f
         center.typeface = D.font(context, 300)
-        center.textSize = 58f * d
+        center.textSize = 52f * d
+        val maxW = r * 1.3f
+        val tw = center.measureText(bigLabel)
+        if (tw > maxW) center.textSize = center.textSize * maxW / tw
         center.color = Color.WHITE
-        c.drawText(bigLabel, cx, cy + 20f * d, center)
+        c.drawText(bigLabel, cx, cy + 16f * d, center)
         center.typeface = D.font(context, 600)
-        center.textSize = 14f * d
-        center.color = D.LAVENDER
-        c.drawText(smallLabel, cx, cy + 48f * d, center)
+        center.textSize = 12f * d
+        center.color = D.TEXT3
+        c.drawText(smallLabel, cx, cy + 44f * d, center)
     }
 
     private fun drawHandle(c: Canvas, cx: Float, cy: Float, r: Float, min: Float, isWake: Boolean, ringW: Float, alpha: Float) {
@@ -854,7 +855,7 @@ class NightChartView(ctx: Context) : View(ctx) {
 // Иконки, нарисованные кодом
 // ======================================================================
 class IconView(ctx: Context, private val kind: Kind, private val color: Int = Color.WHITE) : View(ctx) {
-    enum class Kind { GEAR, CLOSE, CHEVRON, CHECK, BACK, MOON_SMALL, PLAY, PAUSE }
+    enum class Kind { GEAR, CLOSE, CHEVRON, CHECK, BACK, MOON_SMALL, PLAY, PAUSE, SUN }
     private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * d; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
@@ -908,6 +909,18 @@ class IconView(ctx: Context, private val kind: Kind, private val color: Int = Co
                 c.drawRoundRect(RectF(cx - s * 0.5f, cy - s * 0.55f, cx - s * 0.15f, cy + s * 0.55f), 2f * d, 2f * d, p)
                 c.drawRoundRect(RectF(cx + s * 0.15f, cy - s * 0.55f, cx + s * 0.5f, cy + s * 0.55f), 2f * d, 2f * d, p)
                 p.style = Paint.Style.STROKE
+            }
+            Kind.SUN -> {
+                p.style = Paint.Style.FILL
+                c.drawCircle(cx, cy, s * 0.36f, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.8f * d
+                for (k in 0 until 8) {
+                    val a = k * PI / 4
+                    c.drawLine(cx + (s * 0.58f * cos(a)).toFloat(), cy + (s * 0.58f * sin(a)).toFloat(),
+                        cx + (s * 0.85f * cos(a)).toFloat(), cy + (s * 0.85f * sin(a)).toFloat(), p)
+                }
+                p.strokeWidth = 2f * d
             }
             Kind.MOON_SMALL -> {
                 p.style = Paint.Style.FILL

@@ -48,6 +48,10 @@ class MainActivity : Activity() {
     private var wave: CycleWaveView? = null
     private var chipsRow: LinearLayout? = null
     private var waveHint: TextView? = null
+    private var bedLabel: TextView? = null
+    private var bedValue: TextView? = null
+    private var wakeLabel: TextView? = null
+    private var wakeValue: TextView? = null
     private var cta: TextView? = null
     private var homeWakeAt = 0L
 
@@ -353,24 +357,19 @@ class MainActivity : Activity() {
     }
 
     private fun buildHome(): View {
-        val frame = FrameLayout(this)
-        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
-        val col = D.vertical(this).apply { setPadding(dp(20), dp(8), dp(20), dp(120)) }
-        scroll.addView(col)
-        frame.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        // Всё в один экран без прокрутки: циферблат забирает оставшееся место
+        val col = D.vertical(this).apply { setPadding(dp(20), dp(8), dp(20), dp(14)) }
 
         val header = header(Screen.HOME)
         col.addView(header)
 
-        // Режим
         val seg = SegmentedView(this, listOf("Встать к", "Лечь сейчас")) { i ->
             prefs.mode = i
             updateHome(true)
         }
-        col.addView(seg, D.lp(-1, dp(52), dp(18)))
+        col.addView(seg, D.lp(-1, dp(48), dp(14)))
         seg.post { seg.select(prefs.mode, false) }
 
-        // Циферблат
         val dv = WakeDialView(this)
         dv.onWakeChange = { m ->
             prefs.targetMinutes = m
@@ -381,53 +380,66 @@ class MainActivity : Activity() {
             updateHome(false)
         }
         dial = dv
-        col.addView(dv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        col.addView(dv, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(4) })
 
-        val dialHint = D.text(this, "Тяни солнце по кругу, чтобы выбрать время подъёма", 12f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }
-        col.addView(dialHint, D.lp(-1, -2, dp(2)))
+        // Отбой и подъём — крупно
+        val times = D.horizontal(this)
+        val bedTile = timeTile(IconView.Kind.MOON_SMALL, D.LAVENDER)
+        val wakeTile = timeTile(IconView.Kind.SUN, D.GOLD)
+        bedLabel = bedTile.second; bedValue = bedTile.third
+        wakeLabel = wakeTile.second; wakeValue = wakeTile.third
+        times.addView(bedTile.first, LinearLayout.LayoutParams(0, -2, 1f))
+        times.addView(wakeTile.first, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        col.addView(times, D.lp(-1, -2, dp(6)))
 
-        // Время сна
         val chipsTitle = D.text(this, "ВРЕМЯ СНА", 11f, 800, D.TEXT2).apply { letterSpacing = 0.16f }
-        col.addView(chipsTitle, D.lp(-1, -2, dp(18)))
+        col.addView(chipsTitle, D.lp(-1, -2, dp(16)))
         val chips = D.horizontal(this)
         chipsRow = chips
         col.addView(chips, D.lp(-1, -2, dp(8)))
 
         // Волна сна
         val card = D.vertical(this).apply {
-            background = D.glass(this@MainActivity, 24f)
-            setPadding(dp(18), dp(16), dp(18), dp(12))
+            background = D.glass(this@MainActivity, 22f, 0.08f, 0.12f)
+            setPadding(dp(16), dp(12), dp(16), dp(8))
         }
         val cardHead = D.horizontal(this)
-        cardHead.addView(D.text(this, "Ночь по циклам", 15f, 700), LinearLayout.LayoutParams(0, -2, 1f))
-        val hint = D.text(this, "", 14f, 700, D.GOLD)
+        cardHead.addView(D.text(this, "Ночь по циклам", 14f, 700), LinearLayout.LayoutParams(0, -2, 1f))
+        val hint = D.text(this, "цикл ≈ 90 мин", 12f, 600, D.TEXT3)
         waveHint = hint
         cardHead.addView(hint)
         card.addView(cardHead)
         val wv = CycleWaveView(this)
         wave = wv
-        card.addView(wv, D.lp(-1, dp(120), dp(8)))
-        col.addView(card, D.lp(-1, -2, dp(14)))
+        card.addView(wv, D.lp(-1, dp(78), dp(4)))
+        col.addView(card, D.lp(-1, -2, dp(12)))
 
-        // Нижняя панель: умное окно и главная кнопка
-        val bar = D.vertical(this).apply {
-            setPadding(dp(20), dp(26), dp(20), dp(16))
-            background = android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.TRANSPARENT, D.withAlpha(Color.BLACK, 0.18f), D.withAlpha(Color.BLACK, 0.32f))
-            )
-        }
         val button = D.primaryButton(this, "") { armAlarm() }
         cta = button
-        bar.addView(button, D.lp(-1, dp(60)))
-        frame.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        col.addView(button, D.lp(-1, dp(58), dp(14)))
 
         updateHome(false)
-        D.staggerIn(this, listOf<View>(header, seg, dv, dialHint, chipsTitle, chips, card))
-        bar.translationY = dp(160).toFloat()
-        bar.animate().translationY(0f).setStartDelay(260).setDuration(700).setInterpolator(D.EASE_OUT).start()
+        D.staggerIn(this, listOf<View>(header, seg, dv, times, chipsTitle, chips, card, button))
         startTicker(30_000L) { if (prefs.mode == 1) updateHome(false) }
-        return frame
+        return col
+    }
+
+    /** Плитка «Отбой / Подъём»: иконка, подпись, крупное время. */
+    private fun timeTile(icon: IconView.Kind, color: Int): Triple<View, TextView, TextView> {
+        val tile = D.horizontal(this).apply {
+            background = D.glass(this@MainActivity, 20f, 0.08f, 0.12f)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val badge = FrameLayout(this).apply { background = D.solid(this@MainActivity, D.withAlpha(color, 0.16f), 16f) }
+        badge.addView(IconView(this, icon, color), FrameLayout.LayoutParams(-1, -1))
+        tile.addView(badge, LinearLayout.LayoutParams(dp(32), dp(32)))
+        val texts = D.vertical(this).apply { setPadding(dp(12), 0, 0, 0) }
+        val label = D.text(this, "", 12f, 600, D.TEXT2)
+        val value = D.text(this, "", 26f, 700, color)
+        texts.addView(label)
+        texts.addView(value, D.lp(-2, -2, dp(2)))
+        tile.addView(texts)
+        return Triple(tile, label, value)
     }
 
     private fun nextOccurrence(minutesOfDay: Int): Long {
@@ -460,7 +472,7 @@ class MainActivity : Activity() {
         homeWakeAt = wakeAt
 
         dv.setValues(Fmt.minOfDay(bedAt), Fmt.minOfDay(wakeAt), fall, cyc, animate)
-        dv.setCenter(if (mode == 0) "ПОДЪЁМ" else "ПРОСНЁШЬСЯ В", Fmt.hm(wakeAt), "${Fmt.duration(cyc * 90)} сна")
+        dv.setCenter("СОН", Fmt.duration(cyc * 90), "тяни солнце по кругу")
 
         chipsRow?.let { row ->
             row.removeAllViews()
@@ -477,20 +489,23 @@ class MainActivity : Activity() {
                     }
                 }
                 chip.textSize = 16f
-                chip.setPadding(0, dp(14), 0, dp(14))
+                chip.setPadding(0, dp(12), 0, dp(12))
                 chip.alpha = if (tooLate) 0.35f else 1f
                 row.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { if (n > 3) leftMargin = dp(8) })
             }
         }
 
         val late = mode == 0 && bedAt < now - 5 * 60_000L
-        waveHint?.text = when {
-            late -> "Уже поздно — выбери меньше"
-            mode == 0 -> "Ляг в ${Fmt.hm(bedAt)}"
-            else -> "Уснёшь ≈ ${Fmt.hm(bedAt + fall * 60_000L)}"
+        bedLabel?.text = when {
+            mode == 1 -> "Отбой · сейчас"
+            late -> "Отбой · уже поздно"
+            else -> "Отбой"
         }
-        waveHint?.setTextColor(if (late) D.DANGER else D.GOLD)
-        wave?.set(cyc, fall, "лёг ${Fmt.hm(bedAt)}", "подъём ${Fmt.hm(wakeAt)}")
+        bedValue?.text = Fmt.hm(bedAt)
+        bedValue?.setTextColor(if (late) D.DANGER else D.LAVENDER)
+        wakeLabel?.text = if (prefs.windowSetting > 0) "Подъём · окно ${prefs.windowSetting} мин" else "Подъём"
+        wakeValue?.text = Fmt.hm(wakeAt)
+        wave?.set(cyc, fall, "отбой ${Fmt.hm(bedAt)}", "подъём ${Fmt.hm(wakeAt)}")
 
         cta?.text = "Поставить на ${Fmt.hm(wakeAt)}"
     }
