@@ -11,6 +11,7 @@ import android.content.Intent
  */
 object AlarmScheduler {
     const val ACTION_FIRE = "app.bioritm.FIRE"
+    const val ACTION_CANCEL = "app.bioritm.CANCEL"
     private const val REQ_FIRE = 1
     private const val REQ_SHOW = 2
 
@@ -58,6 +59,7 @@ object AlarmScheduler {
         if (!scheduleAt(ctx, wakeAt)) return false
         p.wakeAt = wakeAt
         p.activeWindowMin = windowMin
+        Notifs.showStatus(ctx)
         if (!test && (windowMin > 0 || p.alwaysTrack)) {
             SleepTrackService.start(ctx, wakeAt - windowMin * 60_000L, wakeAt, windowMin > 0)
         }
@@ -75,11 +77,13 @@ object AlarmScheduler {
         p.activeWindowMin = 0
         p.snoozed = true
         scheduleAt(ctx, System.currentTimeMillis() + p.snoozeMin * 60_000L)
+        Notifs.showStatus(ctx)
     }
 
     fun cancel(ctx: Context) {
         ctx.getSystemService(AlarmManager::class.java).cancel(firePending(ctx))
         SleepTrackService.stop(ctx)
         Prefs(ctx).clearAlarm()
+        Notifs.clearStatus(ctx)
     }
 }

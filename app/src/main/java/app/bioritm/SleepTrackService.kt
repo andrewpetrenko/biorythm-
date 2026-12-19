@@ -140,20 +140,9 @@ class SleepTrackService : Service(), SensorEventListener {
 
     private fun buildNotification(): Notification {
         val f = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val open = PendingIntent.getActivity(
-            this, 30, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return Notification.Builder(this, Notifs.CH_TRACK)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(if (smart) "Слежу за сном" else "Записываю сон")
-            .setContentText(
-                if (smart) "Разбужу между ${f.format(Date(windowStart))} и ${f.format(Date(windowEnd))}. Телефон — на кровать, лучше на зарядке"
-                else "Будильник в ${f.format(Date(windowEnd))}. Телефон — на кровать, лучше на зарядке"
-            )
-            .setOngoing(true)
-            .setContentIntent(open)
-            .build()
+        val extra = if (smart) "Слежу за сном · разбужу между ${f.format(Date(windowStart))} и ${f.format(Date(windowEnd))}"
+        else "Записываю сон · телефон на кровать, лучше на зарядке"
+        return Notifs.buildStatus(this, extra)
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -170,6 +159,9 @@ class SleepTrackService : Service(), SensorEventListener {
         sensorManager?.unregisterListener(this)
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
         running = false
+        // Убираем уведомление сервиса и возвращаем обычный статус, если будильник ещё впереди
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        Notifs.showStatus(this)
         super.onDestroy()
     }
 }

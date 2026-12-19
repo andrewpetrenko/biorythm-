@@ -2,7 +2,11 @@ package app.bioritm
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.Notification
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.Icon
 
 object Notifs {
     const val CH_RING = "ring"
@@ -19,11 +23,56 @@ object Notifs {
             setBypassDnd(true)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         }
-        val track = NotificationChannel(CH_TRACK, "Слежение за сном", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Работает ночью в режиме умного окна"
+        val track = NotificationChannel(CH_TRACK, "Статус будильника", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Значок в строке состояния, пока будильник включён"
             setSound(null, null)
         }
         nm.createNotificationChannel(ring)
         nm.createNotificationChannel(track)
+    }
+
+    /** Уведомление-статус: значок в строке состояния и живой обратный отсчёт. */
+    fun buildStatus(ctx: Context, extra: String?): Notification {
+        val p = Prefs(ctx)
+        val next = p.nextFireAt
+        val w = p.activeWindowMin
+        val title = when {
+            p.isTest -> "Тестовый звонок в ${Fmt.hm(next)}"
+            p.snoozed -> "Отложен до ${Fmt.hm(next)}"
+            w > 0 -> "Подъём ${Fmt.hm(p.wakeAt - w * 60_000L)}–${Fmt.hm(p.wakeAt)}"
+            else -> "Будильник на ${Fmt.hm(next)}"
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val open = PendingIntent.getActivity(ctx, 30, Intent(ctx, MainActivity::class.java), flags)
+        val cancel = PendingIntent.getBroadcast(ctx, 31,
+            Intent(ctx, AlarmReceiver::class.java).setAction(AlarmScheduler.ACTION_CANCEL), flags)
+        val icon = Icon.createWithResource(ctx, android.R.drawable.ic_lock_idle_alarm)
+        return Notification.Builder(ctx, CH_TRACK)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText(extra ?: "Коснись, чтобы открыть Биоритм")
+            .setWhen(next)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(icon, "Отменить будильник", cancel).build())
+            .build()
+    }
+
+    fun showStatus(ctx: Context) {
+        if (Prefs(ctx).nextFireAt <= System.currentTimeMillis()) return
+        ensureChannels(ctx)
+        try {
+            ctx.getSystemService(NotificationManager::class.java).notify(ID_TRACK, buildStatus(ctx, null))
+        } catch (_: SecurityException) {}
+    }
+
+    fun clearStatus(ctx: Context) {
+        ctx.getSystemService(NotificationManager::class.java).cancel(ID_TRACK)
     }
 }

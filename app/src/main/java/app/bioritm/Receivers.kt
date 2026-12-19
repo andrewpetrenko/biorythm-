@@ -7,8 +7,13 @@ import android.content.Intent
 /** Срабатывание будильника от системы. */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == AlarmScheduler.ACTION_CANCEL) {
+            AlarmScheduler.cancel(context)
+            return
+        }
         if (intent.action != AlarmScheduler.ACTION_FIRE) return
         SleepTrackService.stop(context)
+        Notifs.clearStatus(context)
         RingService.start(context)
     }
 }
@@ -23,6 +28,7 @@ class BootReceiver : BroadcastReceiver() {
         when {
             next > now -> {
                 AlarmScheduler.scheduleAt(context, next)
+                Notifs.showStatus(context)
                 // Слежение за сном после перезагрузки не восстанавливаем:
                 // остаётся жёсткий будильник на конец окна.
             }
