@@ -62,6 +62,9 @@ class Prefs(context: Context) {
     var alarmUri: String? get() = sp.getString("alarmUri", null); set(v) = put { putString("alarmUri", v) }
     /** Нарастание громкости, секунд; 0 — сразу на полную. */
     var rampSec: Int get() = int("rampSec", 60); set(v) = put { putInt("rampSec", v) }
+    /** Сон без будильника: идёт запись, утром — кнопка «Проснулся». */
+    var freeSleep: Boolean get() = bool("freeSleep"); set(v) = put { putBoolean("freeSleep", v) }
+    var freeStartAt: Long get() = long("freeStartAt"); set(v) = put { putLong("freeStartAt", v) }
     var askedNotif: Boolean get() = bool("askedNotif"); set(v) = put { putBoolean("askedNotif", v) }
 
     fun clearAlarm() = put {

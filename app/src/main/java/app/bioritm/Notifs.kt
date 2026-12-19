@@ -37,8 +37,11 @@ object Notifs {
     }
 
     /** Уведомление-статус: значок в строке состояния и живой обратный отсчёт. */
+    const val ACTION_WAKE = "app.bioritm.WAKE"
+
     fun buildStatus(ctx: Context, extra: String?): Notification {
         val p = Prefs(ctx)
+        if (p.freeSleep) return buildFree(ctx, extra)
         val next = p.nextFireAt
         val w = p.activeWindowMin
         val title = when {
@@ -69,8 +72,32 @@ object Notifs {
             .build()
     }
 
+    private fun buildFree(ctx: Context, extra: String?): Notification {
+        val p = Prefs(ctx)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val open = PendingIntent.getActivity(ctx, 30, Intent(ctx, MainActivity::class.java), flags)
+        val wake = PendingIntent.getActivity(ctx, 32,
+            Intent(ctx, MainActivity::class.java).setAction(ACTION_WAKE).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
+        val icon = Icon.createWithResource(ctx, android.R.drawable.ic_lock_idle_alarm)
+        return Notification.Builder(ctx, CH_TRACK)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("Сон без будильника")
+            .setContentText(extra ?: "Нажми «Проснулся», когда встанешь")
+            .setWhen(p.freeStartAt)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(icon, "Проснулся", wake).build())
+            .build()
+    }
+
     fun showStatus(ctx: Context) {
-        if (Prefs(ctx).nextFireAt <= System.currentTimeMillis()) return
+        val pp = Prefs(ctx)
+        if (!pp.freeSleep && pp.nextFireAt <= System.currentTimeMillis()) return
         ensureChannels(ctx)
         try {
             ctx.getSystemService(NotificationManager::class.java).notify(ID_TRACK, buildStatus(ctx, null))

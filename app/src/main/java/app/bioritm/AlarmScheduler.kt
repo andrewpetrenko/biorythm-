@@ -83,6 +83,38 @@ object AlarmScheduler {
         Notifs.showStatus(ctx)
     }
 
+    /** Начать сон без будильника: только запись движений и храпа, до 16 часов. */
+    fun startFree(ctx: Context) {
+        SleepTrackService.stop(ctx)
+        ctx.getSystemService(AlarmManager::class.java).cancel(firePending(ctx))
+        val p = Prefs(ctx)
+        p.clearAlarm()
+        val now = System.currentTimeMillis()
+        p.alarmSetAt = now
+        p.trackStartAt = 0L
+        p.nightData = ""
+        p.snoreData = ""
+        p.freeSleep = true
+        p.freeStartAt = now
+        p.pendingMorning = false
+        Notifs.showStatus(ctx)
+        val end = now + 16 * 3_600_000L
+        SleepTrackService.start(ctx, end, end, false)
+    }
+
+    /** «Проснулся»: сохранить ночь (если save) и остановить запись. */
+    fun finishFree(ctx: Context, save: Boolean) {
+        val p = Prefs(ctx)
+        if (!p.freeSleep) return
+        if (save) {
+            p.saveMorningSnapshot(System.currentTimeMillis())
+            try { History.add(ctx, History.fromPrefs(p)) } catch (_: Exception) {}
+        }
+        p.freeSleep = false
+        SleepTrackService.stop(ctx)
+        Notifs.clearStatus(ctx)
+    }
+
     fun cancel(ctx: Context) {
         ctx.getSystemService(AlarmManager::class.java).cancel(firePending(ctx))
         SleepTrackService.stop(ctx)

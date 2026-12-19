@@ -32,7 +32,7 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private enum class Screen { ONBOARDING, HOME, STATS, NIGHT, ARMED, MORNING }
+    private enum class Screen { ONBOARDING, HOME, STATS, NIGHT, ARMED, FREE, MORNING }
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
@@ -59,6 +59,8 @@ class MainActivity : Activity() {
     private var statsDays = 7
     private var nightId = 0L
     private var pendingArm = false
+    private var pendingWake = false
+    private var pendingFree = false
 
     // Плеер клипов храпа
     private var player: android.media.MediaPlayer? = null
@@ -112,10 +114,31 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(root)
+        if (intent?.action == Notifs.ACTION_WAKE) pendingWake = true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Notifs.ACTION_WAKE) pendingWake = true
+    }
+
+    /** Куда ведёт вкладка «Будильник»: сон без будильника, ночной экран или главная. */
+    private fun mainScreen(): Screen = when {
+        prefs.freeSleep -> Screen.FREE
+        alarmActive() -> Screen.ARMED
+        else -> Screen.HOME
     }
 
     override fun onResume() {
         super.onResume()
+        if (pendingWake) {
+            pendingWake = false
+            if (prefs.freeSleep) {
+                AlarmScheduler.finishFree(this, true)
+                show(Screen.MORNING)
+                return
+            }
+        }
         if (!RingService.isRinging && !SleepTrackService.running) Notifs.showStatus(this)
         route()
     }
@@ -134,6 +157,11 @@ class MainActivity : Activity() {
             armAlarm()
             return
         }
+        if (requestCode == 4 && pendingFree) {
+            pendingFree = false
+            startFreeSleep()
+            return
+        }
         if (requestCode == 3) sheetRebuild?.invoke()
         route()
     }
@@ -144,7 +172,7 @@ class MainActivity : Activity() {
         when {
             sheet != null -> closeSheet()
             current == Screen.NIGHT -> show(Screen.STATS, -1)
-            current == Screen.STATS -> show(if (alarmActive()) Screen.ARMED else Screen.HOME, -1)
+            current == Screen.STATS -> show(mainScreen(), -1)
             current == Screen.ONBOARDING && forceOnboarding && requiredOk() -> { forceOnboarding = false; route() }
             else -> super.onBackPressed()
         }
@@ -156,9 +184,10 @@ class MainActivity : Activity() {
     private fun route() {
         val target = when {
             forceOnboarding || !prefs.onboardingDone || !requiredOk() -> Screen.ONBOARDING
-            prefs.pendingMorning && !alarmActive() -> Screen.MORNING
+            prefs.pendingMorning && !alarmActive() && !prefs.freeSleep -> Screen.MORNING
             RingService.isRinging -> Screen.ARMED
             current == Screen.STATS || current == Screen.NIGHT -> current!!
+            prefs.freeSleep -> Screen.FREE
             alarmActive() -> Screen.ARMED
             else -> Screen.HOME
         }
@@ -178,6 +207,7 @@ class MainActivity : Activity() {
             Screen.STATS -> buildStats()
             Screen.NIGHT -> buildNight()
             Screen.ARMED -> buildArmed()
+            Screen.FREE -> buildFree()
             Screen.MORNING -> buildMorning()
         }
         stage.addView(v, FrameLayout.LayoutParams(-1, -1))
@@ -198,7 +228,7 @@ class MainActivity : Activity() {
         }
         animateSky(
             warmth = if (s == Screen.MORNING) 1f else 0f,
-            dim = if (s == Screen.ARMED) 0.7f else 0f,
+            dim = if (s == Screen.ARMED || s == Screen.FREE) 0.7f else 0f,
             auto = if (s == Screen.HOME || s == Screen.STATS || s == Screen.NIGHT) 1f else 0f
         )
     }
@@ -210,7 +240,7 @@ class MainActivity : Activity() {
                 stage.removeAllViews()
                 stage.addView(buildOnboarding(animateIn = false), FrameLayout.LayoutParams(-1, -1))
             }
-            Screen.ARMED -> ticker?.run()
+            Screen.ARMED, Screen.FREE -> ticker?.run()
             else -> {}
         }
     }
@@ -415,12 +445,19 @@ class MainActivity : Activity() {
         card.addView(wv, D.lp(-1, dp(78), dp(4)))
         col.addView(card, D.lp(-1, -2, dp(12)))
 
+        val buttons = D.horizontal(this)
+        val free = D.ghostButton(this, "Без будильника") { startFreeSleep() }.apply {
+            textSize = 15f
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+        buttons.addView(free, LinearLayout.LayoutParams(0, -1, 0.42f))
         val button = D.primaryButton(this, "") { armAlarm() }
         cta = button
-        col.addView(button, D.lp(-1, dp(58), dp(14)))
+        buttons.addView(button, LinearLayout.LayoutParams(0, -1, 0.58f).apply { leftMargin = dp(10) })
+        col.addView(buttons, D.lp(-1, dp(58), dp(14)))
 
         updateHome(false)
-        D.staggerIn(this, listOf<View>(header, seg, dv, times, chipsTitle, chips, card, button))
+        D.staggerIn(this, listOf<View>(header, seg, dv, times, chipsTitle, chips, card, buttons))
         startTicker(30_000L) { if (prefs.mode == 1) updateHome(false) }
         return col
     }
@@ -512,7 +549,7 @@ class MainActivity : Activity() {
         wakeValue?.text = Fmt.hm(wakeAt)
         wave?.set(cyc, fall, "отбой ${Fmt.hm(bedAt)}", "подъём ${Fmt.hm(wakeAt)}")
 
-        cta?.text = "Поставить на ${Fmt.hm(wakeAt)}"
+        cta?.text = "Будильник ${Fmt.hm(wakeAt)}"
     }
 
     private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -988,7 +1025,7 @@ class MainActivity : Activity() {
                 D.pressable(t, 0.94f)
                 t.setOnClickListener {
                     t.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    val target = if (screen == Screen.HOME && alarmActive()) Screen.ARMED else screen
+                    val target = if (screen == Screen.HOME) mainScreen() else screen
                     show(target, if (screen == Screen.STATS) 1 else -1)
                 }
             }
@@ -1458,6 +1495,108 @@ class MainActivity : Activity() {
             prefs.alarmUri = if (isDefault) null else uri.toString()
             sheetRebuild?.invoke()
         }
+    }
+
+    private fun startFreeSleep() {
+        if (prefs.snoreOn && !micGranted() && !prefs.askedMic) {
+            prefs.askedMic = true
+            pendingFree = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4)
+            return
+        }
+        AlarmScheduler.startFree(this)
+        root.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        show(Screen.FREE)
+    }
+
+    private fun buildFree(): View {
+        val frame = FrameLayout(this)
+        val col = D.vertical(this).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(16), dp(24), dp(20))
+        }
+        frame.addView(col, FrameLayout.LayoutParams(-1, -1))
+
+        val statsLink = D.text(this, "Статистика", 14f, 700, D.LAVENDER).apply {
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = D.glass(this@MainActivity, 18f, 0.06f, 0.10f)
+            D.pressable(this)
+            setOnClickListener { show(Screen.STATS, 1) }
+        }
+        val moon = MoonView(this)
+        val clock = D.text(this, "", 84f, 200).apply { gravity = Gravity.CENTER }
+        val title = D.text(this, "Сон без будильника", 18f, 600, D.TEXT2).apply { gravity = Gravity.CENTER }
+        val elapsed = D.text(this, "", 15f, 600, D.LAVENDER).apply { gravity = Gravity.CENTER }
+        val pill = D.horizontal(this).apply {
+            background = D.glass(this@MainActivity, 20f, 0.07f, 0.12f)
+            setPadding(dp(14), dp(10), dp(16), dp(10))
+        }
+        val dot = View(this).apply { background = D.solid(this@MainActivity, D.SUCCESS, 5f) }
+        val pillText = D.text(this, "", 14f, 600)
+        pill.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)))
+        pill.addView(pillText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        val pulse = D.loop(1800L) { t ->
+            val a = 0.35f + 0.65f * (0.5f + 0.5f * kotlin.math.cos(t * 2 * Math.PI).toFloat())
+            dot.alpha = a
+            dot.scaleX = 0.8f + 0.3f * a
+            dot.scaleY = dot.scaleX
+        }
+        frame.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { pulse.cancel() }
+        })
+        val hint = D.text(this, "Положи телефон на кровать рядом с подушкой.\nУтром нажми «Проснулся» — здесь или в уведомлении.", 14f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }
+
+        val wake = D.primaryButton(this, "Проснулся") {
+            AlarmScheduler.finishFree(this, true)
+            show(Screen.MORNING)
+        }
+        val row = D.horizontal(this)
+        row.addView(D.ghostButton(this, "Затемнить") { enterDim() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(D.ghostButton(this, "Не сохранять", D.DANGER) {
+            AlertDialog.Builder(this)
+                .setTitle("Остановить без сохранения?")
+                .setMessage("Запись этой ночи не попадёт в статистику.")
+                .setPositiveButton("Остановить") { _, _ ->
+                    AlarmScheduler.finishFree(this, false)
+                    show(Screen.HOME)
+                }
+                .setNegativeButton("Продолжить", null)
+                .show()
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+
+        col.addView(statsLink, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END })
+        col.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.6f))
+        col.addView(moon, LinearLayout.LayoutParams(dp(200), dp(200)))
+        col.addView(clock, D.lp(-1, -2, dp(4)))
+        col.addView(title, D.lp(-1, -2, dp(8)))
+        col.addView(elapsed, D.lp(-1, -2, dp(6)))
+        col.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(20) })
+        col.addView(hint, D.lp(-1, -2, dp(16)))
+        col.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        col.addView(wake, D.lp(-1, dp(60)))
+        col.addView(row, D.lp(-1, -2, dp(12)))
+
+        D.staggerIn(this, listOf<View>(statsLink, moon, clock, title, elapsed, pill, hint, wake, row), 120L, 70L)
+
+        startTicker(1_000L) {
+            if (!prefs.freeSleep) {
+                handler.post { route() }
+            } else {
+                val now = System.currentTimeMillis()
+                clock.text = Fmt.hm(now)
+                val min = ((now - prefs.freeStartAt) / 60_000L).toInt().coerceAtLeast(0)
+                elapsed.text = if (min < 1) "запись началась" else "в постели ${Fmt.duration(min)}"
+                val tracking = SleepTrackService.running
+                pillText.text = when {
+                    tracking && SleepTrackService.listening -> "Записываю сон и храп"
+                    tracking -> "Записываю сон"
+                    else -> "Запись остановлена — нажми «Проснулся»"
+                }
+                dot.background = D.solid(this, if (tracking) D.SUCCESS else D.GOLD, 5f)
+            }
+        }
+        return frame
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

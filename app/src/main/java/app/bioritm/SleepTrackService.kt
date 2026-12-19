@@ -167,6 +167,7 @@ class SleepTrackService : Service(), SensorEventListener {
         val f = SimpleDateFormat("HH:mm", Locale.getDefault())
         val mic = if (Prefs(this).snoreOn) " · слушаю храп" else ""
         val extra = if (smart) "Слежу за сном$mic · разбужу между ${f.format(Date(windowStart))} и ${f.format(Date(windowEnd))}"
+        else if (Prefs(this).freeSleep) "Записываю сон$mic · утром нажми «Проснулся»"
         else "Записываю сон$mic · телефон на кровать, лучше на зарядке"
         return Notifs.buildStatus(this, extra)
     }
