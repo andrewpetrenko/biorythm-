@@ -1,0 +1,82 @@
+package app.bioritm
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+
+/**
+ * Будильник ставится через AlarmManager.setAlarmClock(): система сама разбудит
+ * приложение в нужное время, даже если оно выгружено, а телефон в режиме Doze.
+ */
+object AlarmScheduler {
+    const val ACTION_FIRE = "app.bioritm.FIRE"
+    const val SNOOZE_MIN = 5
+    private const val REQ_FIRE = 1
+    private const val REQ_SHOW = 2
+
+    private fun firePending(ctx: Context): PendingIntent =
+        PendingIntent.getBroadcast(
+            ctx, REQ_FIRE,
+            Intent(ctx, AlarmReceiver::class.java).setAction(ACTION_FIRE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+    private fun showPending(ctx: Context): PendingIntent =
+        PendingIntent.getActivity(
+            ctx, REQ_SHOW,
+            Intent(ctx, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+    fun canSchedule(ctx: Context): Boolean {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        return android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+    }
+
+    /** Низкоуровневая постановка звонка на конкретное время. */
+    fun scheduleAt(ctx: Context, time: Long): Boolean {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        return try {
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(time, showPending(ctx)), firePending(ctx))
+            Prefs(ctx).nextFireAt = time
+            true
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+
+    /** Поставить будильник. windowMin > 0 — включить умное окно перед wakeAt. */
+    fun setAlarm(ctx: Context, wakeAt: Long, windowMin: Int): Boolean {
+        SleepTrackService.stop(ctx)
+        val p = Prefs(ctx)
+        p.clearAlarm()
+        // Жёсткий будильник на конец окна ставится всегда — это страховка.
+        if (!scheduleAt(ctx, wakeAt)) return false
+        p.wakeAt = wakeAt
+        p.activeWindowMin = windowMin
+        if (windowMin > 0) {
+            SleepTrackService.start(ctx, wakeAt - windowMin * 60_000L, wakeAt)
+        }
+        return true
+    }
+
+    /** Умное окно поймало лёгкий сон — звоним прямо сейчас через тот же механизм. */
+    fun fireSoon(ctx: Context) {
+        Prefs(ctx).smartTriggered = true
+        scheduleAt(ctx, System.currentTimeMillis() + 1_000L)
+    }
+
+    fun snooze(ctx: Context) {
+        val p = Prefs(ctx)
+        p.activeWindowMin = 0
+        p.snoozed = true
+        scheduleAt(ctx, System.currentTimeMillis() + SNOOZE_MIN * 60_000L)
+    }
+
+    fun cancel(ctx: Context) {
+        ctx.getSystemService(AlarmManager::class.java).cancel(firePending(ctx))
+        SleepTrackService.stop(ctx)
+        Prefs(ctx).clearAlarm()
+    }
+}
