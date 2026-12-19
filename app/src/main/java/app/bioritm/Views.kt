@@ -753,7 +753,7 @@ class NightChartView(ctx: Context) : View(ctx) {
 // Иконки, нарисованные кодом
 // ======================================================================
 class IconView(ctx: Context, private val kind: Kind, private val color: Int = Color.WHITE) : View(ctx) {
-    enum class Kind { GEAR, CLOSE, CHEVRON, CHECK, BACK, MOON_SMALL }
+    enum class Kind { GEAR, CLOSE, CHEVRON, CHECK, BACK, MOON_SMALL, PLAY, PAUSE }
     private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * d; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
@@ -793,6 +793,20 @@ class IconView(ctx: Context, private val kind: Kind, private val color: Int = Co
                 p.strokeWidth = 2.6f * d
                 c.drawLine(cx - s * 0.55f, cy, cx - s * 0.12f, cy + s * 0.45f, p)
                 c.drawLine(cx - s * 0.12f, cy + s * 0.45f, cx + s * 0.6f, cy - s * 0.4f, p)
+            }
+            Kind.PLAY -> {
+                p.style = Paint.Style.FILL
+                val t = Path().apply {
+                    moveTo(cx - s * 0.35f, cy - s * 0.55f); lineTo(cx + s * 0.6f, cy); lineTo(cx - s * 0.35f, cy + s * 0.55f); close()
+                }
+                c.drawPath(t, p)
+                p.style = Paint.Style.STROKE
+            }
+            Kind.PAUSE -> {
+                p.style = Paint.Style.FILL
+                c.drawRoundRect(RectF(cx - s * 0.5f, cy - s * 0.55f, cx - s * 0.15f, cy + s * 0.55f), 2f * d, 2f * d, p)
+                c.drawRoundRect(RectF(cx + s * 0.15f, cy - s * 0.55f, cx + s * 0.5f, cy + s * 0.55f), 2f * d, 2f * d, p)
+                p.style = Paint.Style.STROKE
             }
             Kind.MOON_SMALL -> {
                 p.style = Paint.Style.FILL
@@ -835,6 +849,82 @@ class FaceView(ctx: Context, private val mood: Int) : View(ctx) {
             1 -> { oval.set(cx - r * 0.38f, cy - r * 0.15f, cx + r * 0.38f, cy + r * 0.45f); c.drawArc(oval, 20f, 140f, false, stroke) }
             0 -> c.drawLine(cx - r * 0.3f, cy + r * 0.3f, cx + r * 0.3f, cy + r * 0.3f, stroke)
             else -> { oval.set(cx - r * 0.34f, cy + r * 0.22f, cx + r * 0.34f, cy + r * 0.72f); c.drawArc(oval, 200f, 140f, false, stroke) }
+        }
+    }
+}
+
+
+// ======================================================================
+// Храп по времени: столбики по 5 минут
+// ======================================================================
+class SnoreTimelineView(ctx: Context) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private var data = IntArray(0)
+    private var startAt = 0L
+    private var progress = 0f
+    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = D.CORAL }
+    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = D.withAlpha(Color.WHITE, 0.08f) }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = D.font(ctx, 600); color = D.TEXT3 }
+    private val r = RectF()
+
+    fun set(snore: IntArray, start: Long, totalMinutes: Int) {
+        data = if (snore.size >= totalMinutes) snore else snore.copyOf(maxOf(totalMinutes, snore.size))
+        startAt = start
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000; startDelay = 200; interpolator = D.EASE_OUT
+            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val left = 2f * d; val right = width - 2f * d
+        val top = 4f * d; val bottom = height - 20f * d
+        c.drawRect(left, bottom - 1f * d, right, bottom, base)
+        if (data.isEmpty()) return
+        val nb = (data.size + 4) / 5
+        val vals = IntArray(nb) { b -> (b * 5 until minOf(data.size, b * 5 + 5)).sumOf { data[it] } }
+        val mx = maxOf(4, vals.maxOrNull() ?: 0).toFloat()
+        val slot = (right - left) / nb
+        val bw = maxOf(1.5f * d, slot * 0.7f)
+        for (i in 0 until nb) {
+            if (vals[i] == 0) continue
+            val cx = left + slot * (i + 0.5f)
+            val h = (bottom - top) * (vals[i] / mx).coerceIn(0.08f, 1f) * progress
+            r.set(cx - bw / 2, bottom - h, cx + bw / 2, bottom)
+            c.drawRoundRect(r, bw / 2, bw / 2, bar)
+        }
+        txt.textSize = 11f * d
+        txt.textAlign = Paint.Align.LEFT
+        c.drawText(Fmt.hm(startAt), left, height - 4f * d, txt)
+        txt.textAlign = Paint.Align.RIGHT
+        c.drawText(Fmt.hm(startAt + data.size * 60_000L), right, height - 4f * d, txt)
+    }
+}
+
+// ======================================================================
+// Мини-волна аудиоклипа с прогрессом воспроизведения
+// ======================================================================
+class WaveformView(ctx: Context) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private var env = FloatArray(0)
+    var progress = 0f
+        set(v) { field = v; invalidate() }
+    private val on = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = D.CORAL; strokeCap = Paint.Cap.ROUND }
+    private val off = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = D.withAlpha(Color.WHITE, 0.25f); strokeCap = Paint.Cap.ROUND }
+
+    fun set(e: FloatArray) { env = e; invalidate() }
+
+    override fun onDraw(c: Canvas) {
+        if (env.isEmpty()) return
+        val step = width.toFloat() / env.size
+        val sw = maxOf(1.5f * d, step * 0.55f)
+        on.strokeWidth = sw; off.strokeWidth = sw
+        val cy = height / 2f
+        for (i in env.indices) {
+            val x = step * (i + 0.5f)
+            val h = maxOf(1.5f * d, env[i] * (height / 2f - 2f * d))
+            c.drawLine(x, cy - h, x, cy + h, if (i / env.size.toFloat() <= progress) on else off)
         }
     }
 }

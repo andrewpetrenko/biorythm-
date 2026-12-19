@@ -54,13 +54,16 @@ object AlarmScheduler {
         p.alarmSetAt = System.currentTimeMillis()
         p.trackStartAt = 0L
         p.nightData = ""
+        p.snoreData = ""
         p.isTest = test
         // Жёсткий будильник на конец окна ставится всегда — это страховка.
         if (!scheduleAt(ctx, wakeAt)) return false
         p.wakeAt = wakeAt
         p.activeWindowMin = windowMin
         Notifs.showStatus(ctx)
-        if (!test && (windowMin > 0 || p.alwaysTrack)) {
+        val micOk = p.snoreOn && ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!test && (windowMin > 0 || p.alwaysTrack || micOk)) {
             SleepTrackService.start(ctx, wakeAt - windowMin * 60_000L, wakeAt, windowMin > 0)
         }
         return true

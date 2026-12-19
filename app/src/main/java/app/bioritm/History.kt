@@ -18,8 +18,12 @@ class Night(
     val smart: Boolean,
     val trackStart: Long,
     val minutes: IntArray,
-    var mood: Int?
+    var mood: Int?,
+    val snore: IntArray = IntArray(0),
+    /** Ключ папки с клипами храпа (= начало записи). */
+    val clipKey: Long = 0L
 ) {
+    val snoreMin: Int get() = Snore.snoreMinutes(snore)
     val sleptMin: Int get() = if (bedAt > 0 && wakeAt > bedAt) ((wakeAt - bedAt) / 60_000L).toInt() else 0
     val earlyMin: Int get() = if (smart && plannedWake > wakeAt) ((plannedWake - wakeAt) / 60_000L).toInt() else 0
 
@@ -28,6 +32,8 @@ class Night(
         put("win", windowMin); put("smart", smart); put("track", trackStart)
         put("min", minutes.joinToString(","))
         if (mood != null) put("mood", mood)
+        put("snore", snore.joinToString(","))
+        put("clips", clipKey)
     }
 
     companion object {
@@ -35,7 +41,9 @@ class Night(
             o.optLong("id"), o.optLong("bed"), o.optLong("wake"), o.optLong("planned"),
             o.optInt("win"), o.optBoolean("smart"), o.optLong("track"),
             o.optString("min").split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray(),
-            if (o.has("mood")) o.optInt("mood") else null
+            if (o.has("mood")) o.optInt("mood") else null,
+            o.optString("snore").split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray(),
+            o.optLong("clips")
         )
     }
 }
@@ -67,7 +75,11 @@ object History {
 
     fun add(ctx: Context, n: Night) {
         if (n.sleptMin < 30) return // дневная дрёма или ошибка — не засоряем статистику
-        save(ctx, all(ctx).filter { it.id != n.id } + n)
+        val list = all(ctx).filter { it.id != n.id } + n
+        save(ctx, list)
+        // Клипы храпа храним за последние 30 ночей
+        val keep = list.sortedByDescending { it.id }.take(30).map { it.clipKey.toString() }.toSet()
+        java.io.File(ctx.filesDir, "snore").listFiles()?.forEach { if (it.name !in keep) it.deleteRecursively() }
     }
 
     fun get(ctx: Context, id: Long): Night? = all(ctx).firstOrNull { it.id == id }
@@ -78,12 +90,16 @@ object History {
         save(ctx, list)
     }
 
-    fun delete(ctx: Context, id: Long) = save(ctx, all(ctx).filter { it.id != id })
+    fun delete(ctx: Context, id: Long) {
+        get(ctx, id)?.let { if (it.clipKey > 0) Snore.dir(ctx.filesDir, it.clipKey).deleteRecursively() }
+        save(ctx, all(ctx).filter { it.id != id })
+    }
 
     /** Собирает ночь из «утреннего снимка» в Prefs. */
     fun fromPrefs(p: Prefs): Night = Night(
         p.mDismissedAt, p.mBedAt, p.mDismissedAt, p.mPlannedWake, p.mWindowMin,
-        p.mSmart, p.mTrackStart, p.nightMinutes(), null
+        p.mSmart, p.mTrackStart, p.nightMinutes(), null,
+        p.snoreMinutesArr(), p.mTrackStart
     )
 }
 

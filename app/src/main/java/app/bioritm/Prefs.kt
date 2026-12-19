@@ -51,6 +51,11 @@ class Prefs(context: Context) {
     var onboardingDone: Boolean get() = bool("onboardingDone"); set(v) = put { putBoolean("onboardingDone", v) }
     /** Записывать движения каждую ночь, даже без умного окна. */
     var alwaysTrack: Boolean get() = bool("alwaysTrack", true); set(v) = put { putBoolean("alwaysTrack", v) }
+    /** Записывать звук и искать храп. */
+    var snoreOn: Boolean get() = bool("snoreOn", true); set(v) = put { putBoolean("snoreOn", v) }
+    var askedMic: Boolean get() = bool("askedMic"); set(v) = put { putBoolean("askedMic", v) }
+    /** Храп по минутам этой ночи. */
+    var snoreData: String get() = sp.getString("snoreData", "") ?: ""; set(v) = put { putString("snoreData", v) }
     var askedNotif: Boolean get() = bool("askedNotif"); set(v) = put { putBoolean("askedNotif", v) }
 
     fun clearAlarm() = put {
@@ -70,6 +75,9 @@ class Prefs(context: Context) {
         val bedBase = if (track > 0) track else alarmSetAt
         putLong("mBedAt", if (bedBase > 0) bedBase + fallAsleepMin * 60_000L else 0L)
     }
+
+    fun snoreMinutesArr(): IntArray =
+        snoreData.split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray()
 
     fun nightMinutes(): IntArray =
         nightData.split(',').mapNotNull { it.trim().toIntOrNull() }.toIntArray()

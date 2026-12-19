@@ -33,6 +33,7 @@ object D {
     val TEXT3 = Color.parseColor("#7A82A3")
     val DANGER = Color.parseColor("#FF8F8F")
     val SUCCESS = Color.parseColor("#8FE3B5")
+    val CORAL = Color.parseColor("#FF9F7A")
     val INK = Color.parseColor("#0B0F26")
 
     /** Плавное «выразительное» замедление, как в Material 3. */

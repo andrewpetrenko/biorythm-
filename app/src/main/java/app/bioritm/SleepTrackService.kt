@@ -38,6 +38,9 @@ class SleepTrackService : Service(), SensorEventListener {
 
         @Volatile var running = false
             private set
+        /** Идёт ли запись звука для анализа храпа. */
+        @Volatile var listening = false
+            private set
 
         fun start(ctx: Context, windowStart: Long, windowEnd: Long, smart: Boolean) {
             val i = Intent(ctx, SleepTrackService::class.java)
@@ -74,12 +77,16 @@ class SleepTrackService : Service(), SensorEventListener {
     private var windowStart = 0L
     private var windowEnd = 0L
     private var smart = true
+    private var micAllowed = false
+    private var detector: SnoreDetector? = null
 
     private val tick = object : Runnable {
         override fun run() {
             minuteCounts.add(currentCount)
             currentCount = 0
-            Prefs(this@SleepTrackService).nightData = minuteCounts.joinToString(",")
+            val pr = Prefs(this@SleepTrackService)
+            pr.nightData = minuteCounts.joinToString(",")
+            detector?.let { pr.snoreData = it.minutes().joinToString(",") }
             val now = System.currentTimeMillis()
             when {
                 now >= windowEnd -> stopSelf() // жёсткий будильник уже на подходе
@@ -116,22 +123,40 @@ class SleepTrackService : Service(), SensorEventListener {
         sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
+        if (micAllowed) {
+            val det = SnoreDetector(Snore.dir(filesDir, p.trackStartAt), p.trackStartAt)
+            if (det.start()) { detector = det; listening = true }
+        }
         handler.postDelayed(tick, 60_000L)
         return START_REDELIVER_INTENT
     }
 
     private fun goForeground(): Boolean {
         val n = buildNotification()
-        return try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                try {
-                    startForeground(Notifs.ID_TRACK, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
-                } catch (e: Exception) {
-                    startForeground(Notifs.ID_TRACK, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                }
-            } else {
-                startForeground(Notifs.ID_TRACK, n)
+        val wantMic = Prefs(this).snoreOn &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        micAllowed = false
+        if (Build.VERSION.SDK_INT >= 34) {
+            val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            val attempts = ArrayList<Int>()
+            if (wantMic) {
+                attempts.add(ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or mic)
+                attempts.add(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or mic)
             }
+            attempts.add(ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+            attempts.add(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            for (t in attempts) {
+                try {
+                    startForeground(Notifs.ID_TRACK, n, t)
+                    micAllowed = (t and mic) != 0
+                    return true
+                } catch (_: Exception) {}
+            }
+            return false
+        }
+        return try {
+            startForeground(Notifs.ID_TRACK, n)
+            micAllowed = wantMic
             true
         } catch (e: Exception) {
             false
@@ -140,8 +165,9 @@ class SleepTrackService : Service(), SensorEventListener {
 
     private fun buildNotification(): Notification {
         val f = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val extra = if (smart) "Слежу за сном · разбужу между ${f.format(Date(windowStart))} и ${f.format(Date(windowEnd))}"
-        else "Записываю сон · телефон на кровать, лучше на зарядке"
+        val mic = if (Prefs(this).snoreOn) " · слушаю храп" else ""
+        val extra = if (smart) "Слежу за сном$mic · разбужу между ${f.format(Date(windowStart))} и ${f.format(Date(windowEnd))}"
+        else "Записываю сон$mic · телефон на кровать, лучше на зарядке"
         return Notifs.buildStatus(this, extra)
     }
 
@@ -159,6 +185,12 @@ class SleepTrackService : Service(), SensorEventListener {
         sensorManager?.unregisterListener(this)
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
         running = false
+        detector?.let { d ->
+            d.stop()
+            Prefs(this).snoreData = d.minutes().joinToString(",")
+        }
+        detector = null
+        listening = false
         // Убираем уведомление сервиса и возвращаем обычный статус, если будильник ещё впереди
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         Notifs.showStatus(this)

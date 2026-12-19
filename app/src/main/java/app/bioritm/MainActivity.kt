@@ -55,6 +55,12 @@ class MainActivity : Activity() {
     // Статистика
     private var statsDays = 7
     private var nightId = 0L
+    private var pendingArm = false
+
+    // Плеер клипов храпа
+    private var player: android.media.MediaPlayer? = null
+    private var playerTick: Runnable? = null
+    private var playerStop: (() -> Unit)? = null
 
     // Шторка
     private var sheet: FrameLayout? = null
@@ -112,11 +118,19 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         stopTicker()
+        releasePlayer()
         super.onPause()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2 && pendingArm) {
+            pendingArm = false
+            if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) toast("Без микрофона храп не записывается — будильник поставлен")
+            armAlarm()
+            return
+        }
+        if (requestCode == 3) sheetRebuild?.invoke()
         route()
     }
 
@@ -149,6 +163,7 @@ class MainActivity : Activity() {
 
     private fun show(s: Screen, dir: Int = 0) {
         stopTicker()
+        releasePlayer()
         closeSheet(immediate = true)
         val first = current == null
         current = s
@@ -496,7 +511,15 @@ class MainActivity : Activity() {
         cta?.text = "Поставить на ${Fmt.hm(wakeAt)}"
     }
 
+    private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     private fun armAlarm() {
+        if (prefs.snoreOn && !micGranted() && !prefs.askedMic) {
+            prefs.askedMic = true
+            pendingArm = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+            return
+        }
         if (!AlarmScheduler.setAlarm(this, homeWakeAt, prefs.windowSetting)) {
             toast("Нужно разрешение на точные будильники")
             forceOnboarding = true
@@ -601,9 +624,9 @@ class MainActivity : Activity() {
                 countdown.text = if (left < 120) "через $left с" else "через ${Fmt.duration((left / 60).toInt())}"
                 val tracking = SleepTrackService.running
                 pillText.text = when {
-                    w > 0 && tracking -> "Слежу за сном"
+                    w > 0 && tracking -> if (SleepTrackService.listening) "Слежу за сном · слушаю храп" else "Слежу за сном"
                     w > 0 -> "Слежение не идёт — зазвонит в ${Fmt.hm(prefs.wakeAt)}"
-                    tracking -> "Записываю сон"
+                    tracking -> if (SleepTrackService.listening) "Записываю сон и храп" else "Записываю сон"
                     else -> "Обычный будильник"
                 }
                 dot.background = D.solid(this, if (tracking) D.SUCCESS else D.LAVENDER, 5f)
@@ -681,6 +704,12 @@ class MainActivity : Activity() {
                     D.lp(-1, -2, dp(14)))
             }
         }
+        val snoreArr = prefs.snoreMinutesArr()
+        if (snoreArr.isNotEmpty() || prefs.mTrackStart > 0 && Snore.clips(filesDir, prefs.mTrackStart).isNotEmpty()) {
+            val sm = Snore.snoreMinutes(snoreArr)
+            sleepCard.addView(D.text(this, if (sm > 0) "Храп ≈ ${Fmt.duration(sm)} · ${Snore.episodes(snoreArr)} ${Fmt.plural(Snore.episodes(snoreArr), "эпизод", "эпизода", "эпизодов")}" else "Храпа не услышал",
+                14f, 600, if (sm > 0) D.CORAL else D.SUCCESS), D.lp(-1, -2, dp(10)))
+        }
         col.addView(sleepCard, D.lp(-1, -2, dp(20)))
 
         // График
@@ -735,8 +764,15 @@ class MainActivity : Activity() {
             show(Screen.HOME)
         }
         col.addView(done, D.lp(-1, dp(60), dp(20)))
+        val details = D.ghostButton(this, "Подробнее о ночи и храпе") {
+            if (chosen != Int.MIN_VALUE) History.setMood(this, prefs.mDismissedAt, chosen)
+            prefs.pendingMorning = false
+            nightId = prefs.mDismissedAt
+            show(Screen.NIGHT, 1)
+        }
+        col.addView(details, D.lp(-1, -2, dp(10)))
 
-        D.staggerIn(this, listOf<View>(hello, date, sleepCard, chartCard, moodCard, done), 200L, 90L)
+        D.staggerIn(this, listOf<View>(hello, date, sleepCard, chartCard, moodCard, done, details), 200L, 90L)
         if (sleptMin > 0) {
             ValueAnimator.ofInt(0, sleptMin).apply {
                 duration = 1300; startDelay = 400; interpolator = D.EASE_OUT
@@ -862,6 +898,19 @@ class MainActivity : Activity() {
             p.addView(D.text(this, "Для статистики: график движений будет и без умного окна. Телефон — на кровать, лучше на зарядке.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
             optionRow(p, listOf(1, 0), if (prefs.alwaysTrack) 1 else 0, { if (it == 1) "Да" else "Нет" }) { v ->
                 prefs.alwaysTrack = v == 1
+                sheetRebuild?.invoke()
+            }
+            sectionLabel(p, "Запись храпа")
+            p.addView(D.text(this, if (prefs.snoreOn && !micGranted()) "Нужен доступ к микрофону. Звук анализируется прямо на телефоне, клипы храпа хранятся только здесь 30 ночей. Если спишь не один, предупреди партнёра."
+                else "Микрофон слушает ночью и сохраняет короткие клипы храпа. Всё остаётся на телефоне, клипы хранятся 30 ночей.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+            optionRow(p, listOf(1, 0), if (prefs.snoreOn) 1 else 0, { if (it == 1) "Да" else "Нет" }) { v ->
+                prefs.snoreOn = v == 1
+                if (v == 1 && !micGranted()) {
+                    if (!prefs.askedMic || shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                        prefs.askedMic = true
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+                    } else openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
                 sheetRebuild?.invoke()
             }
             sectionLabel(p, "Проверка")
@@ -1056,6 +1105,29 @@ class MainActivity : Activity() {
         }
         col.addView(moodCard, D.lp(-1, -2, dp(12))); anim.add(moodCard)
 
+        // Храп за период
+        val withSnoreData = list.filter { it.snore.isNotEmpty() }
+        if (withSnoreData.isNotEmpty()) {
+            val sc = card()
+            cardTitle(sc, "Храп", "Минуты храпа по ночам")
+            val row = D.horizontal(this)
+            val avgS = withSnoreData.map { it.snoreMin }.average().toInt()
+            val nightsWith = withSnoreData.count { it.snoreMin >= 5 }
+            row.addView(tile("В среднем", if (avgS > 0) Fmt.duration(avgS) else "нет", "за ночь", D.CORAL), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(tile("Ночей с храпом", "$nightsWith из ${withSnoreData.size}", "≥ 5 минут"),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+            sc.addView(row, D.lp(-1, -2, dp(12)))
+            val rated = withSnoreData.filter { it.mood != null }
+            val heavy = rated.filter { it.mood == -1 }
+            val good = rated.filter { it.mood == 1 }
+            if (heavy.size >= 2 && good.size >= 2) {
+                val h = heavy.map { it.snoreMin }.average().toInt()
+                val g = good.map { it.snoreMin }.average().toInt()
+                if (h > g + 5) sc.addView(D.text(this, "В тяжёлые утра храпа больше: ${Fmt.duration(h)} против ${Fmt.duration(g)} в бодрые", 14f, 600, D.CORAL), D.lp(-1, -2, dp(12)))
+            }
+            col.addView(sc, D.lp(-1, -2, dp(12))); anim.add(sc)
+        }
+
         // Умное окно
         val withWindow = list.filter { it.windowMin > 0 }
         if (withWindow.isNotEmpty()) {
@@ -1183,6 +1255,33 @@ class MainActivity : Activity() {
             col.addView(ch, D.lp(-1, -2, dp(12))); anim.add(ch)
         }
 
+        // Храп
+        val clipsList = Snore.clips(filesDir, n.clipKey)
+        if (n.snore.isNotEmpty() || clipsList.isNotEmpty()) {
+            val sc = card()
+            cardTitle(sc, "Храп")
+            val sm = n.snoreMin
+            val ep = Snore.episodes(n.snore)
+            val tilesRow = D.horizontal(this)
+            tilesRow.addView(tile("Храп", if (sm > 0) Fmt.duration(sm) else "нет",
+                if (n.sleptMin > 0 && sm > 0) "${Math.round(sm * 100.0 / n.sleptMin)}% ночи" else null, D.CORAL), LinearLayout.LayoutParams(0, -2, 1f))
+            tilesRow.addView(tile("Эпизодов", "$ep", if (ep > 0) "серий храпа" else null),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+            sc.addView(tilesRow, D.lp(-1, -2, dp(12)))
+            if (sm > 0) {
+                val tl = SnoreTimelineView(this)
+                tl.set(n.snore, if (n.clipKey > 0) n.clipKey else n.bedAt, n.minutes.size)
+                sc.addView(tl, D.lp(-1, dp(90), dp(14)))
+            }
+            if (clipsList.isNotEmpty()) {
+                sc.addView(D.text(this, "Записи", 14f, 700), D.lp(-1, -2, dp(16)))
+                for (f in clipsList) sc.addView(clipRow(f), D.lp(-1, -2, dp(10)))
+                sc.addView(D.text(this, "Голос или шум вместо храпа? Детектор пока учится — такие записи помогут его настроить.", 12f, 500, D.TEXT3), D.lp(-1, -2, dp(10)))
+            }
+            sc.addView(D.text(this, "Это не диагноз. Если храп громкий почти каждую ночь, с паузами в дыхании или дневной сонливостью — стоит показаться врачу.", 12f, 500, D.TEXT3), D.lp(-1, -2, dp(10)))
+            col.addView(sc, D.lp(-1, -2, dp(12))); anim.add(sc)
+        }
+
         // Оценка
         val mc = card()
         cardTitle(mc, "Как проснулся")
@@ -1230,6 +1329,68 @@ class MainActivity : Activity() {
             }
         }
         return scroll
+    }
+
+    private fun clipRow(f: java.io.File): View {
+        val row = D.horizontal(this).apply {
+            background = D.glass(this@MainActivity, 18f, 0.05f, 0.09f)
+            setPadding(dp(10), dp(10), dp(14), dp(10))
+        }
+        val btn = FrameLayout(this).apply { background = D.solid(this@MainActivity, D.CORAL, 20f) }
+        fun setIcon(kind: IconView.Kind) {
+            btn.removeAllViews()
+            btn.addView(IconView(this, kind, D.INK), FrameLayout.LayoutParams(-1, -1))
+        }
+        setIcon(IconView.Kind.PLAY)
+        D.pressable(btn, 0.9f)
+        row.addView(btn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val wave = WaveformView(this)
+        wave.set(Snore.envelope(f, 48))
+        row.addView(wave, LinearLayout.LayoutParams(0, dp(34), 1f).apply { leftMargin = dp(12); rightMargin = dp(12) })
+        row.addView(D.text(this, Fmt.hm(Snore.clipTime(f)), 14f, 700, D.TEXT2))
+        btn.setOnClickListener {
+            val wasThis = playerStop != null && btn.tag == "playing"
+            releasePlayer()
+            if (wasThis) return@setOnClickListener
+            try {
+                val mp = android.media.MediaPlayer()
+                mp.setDataSource(f.absolutePath)
+                mp.prepare()
+                mp.start()
+                player = mp
+                btn.tag = "playing"
+                setIcon(IconView.Kind.PAUSE)
+                playerStop = {
+                    btn.tag = null
+                    setIcon(IconView.Kind.PLAY)
+                    wave.progress = 0f
+                }
+                mp.setOnCompletionListener { releasePlayer() }
+                val t = object : Runnable {
+                    override fun run() {
+                        val p = player ?: return
+                        try { wave.progress = p.currentPosition / p.duration.toFloat().coerceAtLeast(1f) } catch (_: Exception) {}
+                        handler.postDelayed(this, 50L)
+                    }
+                }
+                playerTick = t
+                handler.post(t)
+            } catch (e: Exception) {
+                toast("Не удалось воспроизвести запись")
+            }
+        }
+        return row
+    }
+
+    private fun releasePlayer() {
+        playerTick?.let { handler.removeCallbacks(it) }
+        playerTick = null
+        try { player?.stop() } catch (_: Exception) {}
+        try { player?.release() } catch (_: Exception) {}
+        player = null
+        val stop = playerStop
+        playerStop = null
+        stop?.invoke()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
