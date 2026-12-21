@@ -239,6 +239,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         when {
+            sheet != null && settingsPage != null -> goSettings(null)
             sheet != null -> closeSheet()
             current == Screen.NIGHT -> show(Screen.STATS, -1)
             current == Screen.STATS -> show(mainScreen(), -1)
@@ -991,102 +992,210 @@ class MainActivity : Activity() {
         p.addView(D.text(this, s.uppercase(), 11f, 800, D.TEXT3).apply { letterSpacing = 0.16f }, D.lp(-1, -2, dp(22)))
     }
 
+    // Разделы настроек внутри шторки
+    private var settingsPage: String? = null
+    private var settingsDir = 0
+
     private fun openSettingsSheet() {
-        openSheet { p ->
-            sheetTitle(p, "Настройки", null)
-            sectionLabel(p, "Часы")
-            p.addView(D.text(this, when {
-                !hcAvailable -> "Фазы сна, пульс и кислород с часов берутся из Health Connect. Его нет на телефоне — установи из Google Play."
-                hcConnected -> "Подключено. Сон, пульс и SpO₂ приходят из Health Connect — туда их пишет Mi Fitness после синхронизации часов."
-                else -> "Фазы сна, пульс и кислород с часов. В Mi Fitness включи передачу данных в Health Connect, затем подключи здесь."
-            }, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
-            when {
-                !hcAvailable -> p.addView(D.ghostButton(this, "Установить Health Connect") {
-                    openSettings(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")))
-                }, D.lp(-1, -2, dp(10)))
-                hcConnected -> {
-                    if (hcBgMissing) {
-                        p.addView(D.text(this, "Разреши чтение в фоне — тогда после будильника данные с часов подтянутся сами, даже если не открывать приложение.", 13f, 600, D.GOLD), D.lp(-1, -2, dp(10)))
-                        p.addView(D.primaryButton(this, "Разрешить обновление в фоне") { requestHealth() }, D.lp(-1, dp(52), dp(8)))
-                    }
-                    p.addView(D.ghostButton(this, if (hcSyncing) "Обновляю…" else "Обновить данные с часов") { checkHealth(force = true); sheetRebuild?.invoke() }, D.lp(-1, -2, dp(10)))
-                    p.addView(D.ghostButton(this, "Настройки Health Connect") { openSettings(HealthLink.settingsIntent()) }, D.lp(-1, -2, dp(8)))
+        settingsPage = null
+        settingsDir = 0
+        openSheet { p -> buildSettings(p) }
+    }
+
+    private fun goSettings(page: String?) {
+        settingsDir = if (page == null) -1 else 1
+        settingsPage = page
+        sheetRebuild?.invoke()
+    }
+
+    private fun buildSettings(p: LinearLayout) {
+        when (settingsPage) {
+            null -> settingsRoot(p)
+            "alarm" -> settingsAlarm(p)
+            "sleep" -> settingsSleep(p)
+            "snore" -> settingsSnore(p)
+            "watch" -> settingsWatch(p)
+        }
+        if (settingsDir != 0) {
+            p.translationX = settingsDir * dp(48).toFloat()
+            p.alpha = 0f
+            p.animate().translationX(0f).alpha(1f).setDuration(320).setInterpolator(D.EASE_OUT).start()
+            settingsDir = 0
+        }
+    }
+
+    private fun subHeader(p: LinearLayout, title: String) {
+        val row = D.horizontal(this)
+        val back = FrameLayout(this).apply {
+            background = D.glass(this@MainActivity, 20f, 0.08f, 0.14f)
+            addView(IconView(this@MainActivity, IconView.Kind.BACK, Color.WHITE), FrameLayout.LayoutParams(-1, -1))
+            D.pressable(this)
+            setOnClickListener { goSettings(null) }
+        }
+        row.addView(back, LinearLayout.LayoutParams(dp(40), dp(40)))
+        row.addView(D.text(this, title, 22f, 800).apply { setPadding(dp(14), 0, 0, 0) })
+        p.addView(row)
+    }
+
+    private fun menuRow(p: LinearLayout, icon: IconView.Kind, color: Int, title: String, value: String, valueColor: Int = D.TEXT3, onClick: () -> Unit) {
+        val row = D.horizontal(this).apply {
+            background = D.glass(this@MainActivity, 18f, 0.06f, 0.11f)
+            setPadding(dp(14), dp(14), dp(10), dp(14))
+            D.pressable(this, 0.98f)
+            setOnClickListener { onClick() }
+        }
+        val badge = FrameLayout(this).apply { background = D.solid(this@MainActivity, D.withAlpha(color, 0.16f), 14f) }
+        badge.addView(IconView(this, icon, color), FrameLayout.LayoutParams(-1, -1))
+        row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
+        val tx = D.vertical(this).apply { setPadding(dp(14), 0, dp(8), 0) }
+        tx.addView(D.text(this, title, 16f, 700))
+        tx.addView(D.text(this, value, 13f, 500, valueColor).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, D.lp(-2, -2, dp(2)))
+        row.addView(tx, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(24), dp(24)))
+        p.addView(row, D.lp(-1, -2, dp(10)))
+    }
+
+    private fun modeLabel() = when (prefs.soundMode) { 0 -> "Звук + вибро"; 1 -> "Только звук"; else -> "Только вибро" }
+    private fun rampLabel(v: Int) = when (v) { 0 -> "сразу"; 30 -> "30 с"; else -> "${v / 60} мин" }
+
+    private fun settingsRoot(p: LinearLayout) {
+        sheetTitle(p, "Настройки", null)
+        menuRow(p, IconView.Kind.BELL, D.GOLD, "Будильник",
+            "${modeLabel()} · нарастание ${rampLabel(prefs.rampSec)} · отложить ${prefs.snoozeMin} мин") { goSettings("alarm") }
+        menuRow(p, IconView.Kind.MOON_SMALL, D.LAVENDER, "Сон",
+            "${if (prefs.windowSetting > 0) "окно ${prefs.windowSetting} мин" else "окно выкл"} · засыпаю за ${prefs.fallAsleepMin} мин") { goSettings("sleep") }
+        val snoreVal = when {
+            !prefs.snoreOn -> "выключена"
+            !micGranted() -> "нужен доступ к микрофону"
+            else -> "включена"
+        }
+        menuRow(p, IconView.Kind.MIC, D.CORAL, "Запись храпа", snoreVal,
+            if (prefs.snoreOn && !micGranted()) D.GOLD else D.TEXT3) { goSettings("snore") }
+        val watchVal = when {
+            !hcAvailable -> "нет Health Connect"
+            hcConnected && hcBgMissing -> "подключено · без фонового обновления"
+            hcConnected -> "подключено"
+            else -> "не подключено"
+        }
+        menuRow(p, IconView.Kind.WATCH, D.SUCCESS, "Часы", watchVal,
+            if (hcConnected) D.SUCCESS else D.TEXT3) { goSettings("watch") }
+
+        sectionLabel(p, "Проверка")
+        p.addView(D.ghostButton(this, "Тестовый звонок через 15 секунд") { startTest() }, D.lp(-1, -2, dp(12)))
+        p.addView(D.ghostButton(this, "Разрешения") {
+            closeSheet(immediate = true)
+            forceOnboarding = true
+            route()
+        }, D.lp(-1, -2, dp(10)))
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+        p.addView(D.text(this, "Биоритм $version", 12f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }, D.lp(-1, -2, dp(18)))
+    }
+
+    private fun settingsAlarm(p: LinearLayout) {
+        subHeader(p, "Будильник")
+        sectionLabel(p, "Звонок")
+        optionRow(p, listOf(0, 1, 2), prefs.soundMode, { when (it) { 0 -> "Звук + вибро"; 1 -> "Звук"; else -> "Вибро" } }) { v ->
+            prefs.soundMode = v
+            sheetRebuild?.invoke()
+        }
+        if (prefs.soundMode != 2) {
+            val melody = D.horizontal(this).apply {
+                background = D.glass(this@MainActivity, 18f, 0.06f, 0.12f)
+                setPadding(dp(16), dp(14), dp(10), dp(14))
+                D.pressable(this, 0.98f)
+                setOnClickListener { pickMelody() }
+            }
+            melody.addView(D.text(this, "Мелодия", 15f, 700), LinearLayout.LayoutParams(0, -2, 1f))
+            melody.addView(D.text(this, melodyTitle(), 14f, 600, D.LAVENDER).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(180) })
+            melody.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(24), dp(24)))
+            p.addView(melody, D.lp(-1, -2, dp(10)))
+        }
+        sectionLabel(p, "Нарастание")
+        p.addView(D.text(this, when {
+            prefs.rampSec == 0 -> "Сразу на полную громкость и сильную вибрацию."
+            prefs.soundMode == 2 -> "Вибрация начинается редкими лёгкими толчками и плавно становится длинной и частой."
+            else -> "Звук начинается почти шёпотом и плавно доходит до полной громкости, вибрация усиливается вместе с ним. Экран тоже чуть светлеет."
+        }, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+        optionRow(p, listOf(0, 30, 60, 180, 300), prefs.rampSec, { when (it) { 0 -> "Выкл"; 30 -> "30 с"; else -> "${it / 60} мин" } }) { v ->
+            prefs.rampSec = v
+            sheetRebuild?.invoke()
+        }
+        sectionLabel(p, "Отложить на")
+        optionRow(p, listOf(5, 10, 15), prefs.snoozeMin, { "$it мин" }) { v ->
+            prefs.snoozeMin = v
+            sheetRebuild?.invoke()
+        }
+    }
+
+    private fun settingsSleep(p: LinearLayout) {
+        subHeader(p, "Сон")
+        sectionLabel(p, "Умное окно")
+        p.addView(D.text(this, "Телефон на кровати ловит поверхностный сон по движениям. Внутри окна будильник сработает в этот момент — так проснуться легче. Не поймал — разбудит ровно ко времени подъёма.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+        optionRow(p, listOf(0, 10, 20, 30), prefs.windowSetting, { if (it == 0) "Выкл" else "$it мин" }) { v ->
+            prefs.windowSetting = v
+            sheetRebuild?.invoke()
+            updateHome(false)
+        }
+        sectionLabel(p, "Засыпаю примерно за")
+        p.addView(D.text(this, "Учитывается при расчёте отбоя и длительности сна.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+        optionRow(p, listOf(5, 10, 15, 20, 30), prefs.fallAsleepMin, { "$it мин" }) { v ->
+            prefs.fallAsleepMin = v
+            sheetRebuild?.invoke()
+            updateHome(true)
+        }
+        sectionLabel(p, "Записывать сон каждую ночь")
+        p.addView(D.text(this, "Для статистики: график движений будет и без умного окна. Телефон — на кровать, лучше на зарядке.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
+        optionRow(p, listOf(1, 0), if (prefs.alwaysTrack) 1 else 0, { if (it == 1) "Да" else "Нет" }) { v ->
+            prefs.alwaysTrack = v == 1
+            sheetRebuild?.invoke()
+        }
+    }
+
+    private fun settingsSnore(p: LinearLayout) {
+        subHeader(p, "Запись храпа")
+        p.addView(D.text(this, if (prefs.snoreOn && !micGranted()) "Нужен доступ к микрофону. Звук анализируется прямо на телефоне, клипы храпа хранятся только здесь 30 ночей. Если спишь не один, предупреди партнёра."
+            else "Микрофон слушает ночью и сохраняет короткие клипы храпа. Всё остаётся на телефоне, клипы хранятся 30 ночей. Если спишь не один, предупреди партнёра.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(16)))
+        optionRow(p, listOf(1, 0), if (prefs.snoreOn) 1 else 0, { if (it == 1) "Включена" else "Выключена" }) { v ->
+            prefs.snoreOn = v == 1
+            if (v == 1 && !micGranted()) {
+                if (!prefs.askedMic || shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                    prefs.askedMic = true
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+                } else openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+            sheetRebuild?.invoke()
+        }
+        if (prefs.snoreOn && !micGranted()) {
+            p.addView(D.primaryButton(this, "Дать доступ к микрофону") {
+                if (!prefs.askedMic || shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                    prefs.askedMic = true
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+                } else openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }, D.lp(-1, dp(52), dp(14)))
+        }
+    }
+
+    private fun settingsWatch(p: LinearLayout) {
+        subHeader(p, "Часы")
+        p.addView(D.text(this, when {
+            !hcAvailable -> "Фазы сна, пульс и кислород с часов берутся из Health Connect. Его нет на телефоне — установи из Google Play."
+            hcConnected -> "Подключено. Сон, пульс и SpO₂ приходят из Health Connect — туда их пишет Mi Fitness после синхронизации часов."
+            else -> "Фазы сна, пульс и кислород с часов. В Mi Fitness включи передачу данных в Health Connect, затем подключи здесь."
+        }, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(16)))
+        when {
+            !hcAvailable -> p.addView(D.ghostButton(this, "Установить Health Connect") {
+                openSettings(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")))
+            }, D.lp(-1, -2, dp(4)))
+            hcConnected -> {
+                if (hcBgMissing) {
+                    p.addView(D.text(this, "Разреши чтение в фоне — тогда после будильника данные с часов подтянутся сами, даже если не открывать приложение.", 13f, 600, D.GOLD), D.lp(-1, -2, dp(4)))
+                    p.addView(D.primaryButton(this, "Разрешить обновление в фоне") { requestHealth() }, D.lp(-1, dp(52), dp(10)))
                 }
-                else -> p.addView(D.primaryButton(this, "Подключить часы") { requestHealth() }, D.lp(-1, dp(52), dp(10)))
+                p.addView(D.ghostButton(this, if (hcSyncing) "Обновляю…" else "Обновить данные с часов") { checkHealth(force = true); sheetRebuild?.invoke() }, D.lp(-1, -2, dp(10)))
+                p.addView(D.ghostButton(this, "Открыть Mi Fitness") { openMiFitness() }, D.lp(-1, -2, dp(8)))
+                p.addView(D.ghostButton(this, "Настройки Health Connect") { openSettings(HealthLink.settingsIntent()) }, D.lp(-1, -2, dp(8)))
             }
-            sectionLabel(p, "Умное окно")
-            p.addView(D.text(this, "Телефон на кровати ловит поверхностный сон по движениям. Внутри окна будильник сработает в этот момент — так проснуться легче. Не поймал — разбудит ровно ко времени подъёма.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
-            optionRow(p, listOf(0, 10, 20, 30), prefs.windowSetting, { if (it == 0) "Выкл" else "$it мин" }) { v ->
-                prefs.windowSetting = v
-                sheetRebuild?.invoke()
-                updateHome(false)
-            }
-            sectionLabel(p, "Звонок")
-            optionRow(p, listOf(0, 1, 2), prefs.soundMode, { when (it) { 0 -> "Звук + вибро"; 1 -> "Звук"; else -> "Вибро" } }) { v ->
-                prefs.soundMode = v
-                sheetRebuild?.invoke()
-            }
-            if (prefs.soundMode != 2) {
-                val melody = D.horizontal(this).apply {
-                    background = D.glass(this@MainActivity, 18f, 0.06f, 0.12f)
-                    setPadding(dp(16), dp(14), dp(10), dp(14))
-                    D.pressable(this, 0.98f)
-                    setOnClickListener { pickMelody() }
-                }
-                melody.addView(D.text(this, "Мелодия", 15f, 700), LinearLayout.LayoutParams(0, -2, 1f))
-                melody.addView(D.text(this, melodyTitle(), 14f, 600, D.LAVENDER).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(180) })
-                melody.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(24), dp(24)))
-                p.addView(melody, D.lp(-1, -2, dp(10)))
-            }
-            sectionLabel(p, "Нарастание")
-            p.addView(D.text(this, when {
-                prefs.rampSec == 0 -> "Сразу на полную громкость и сильную вибрацию."
-                prefs.soundMode == 2 -> "Вибрация начинается мягкими импульсами и усиливается в три ступени."
-                else -> "Начинается почти шёпотом и плавно доходит до полной громкости. Рассвет на экране длится столько же."
-            }, 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
-            optionRow(p, listOf(0, 30, 60, 180, 300), prefs.rampSec, { when (it) { 0 -> "Выкл"; 30 -> "30 с"; else -> "${it / 60} мин" } }) { v ->
-                prefs.rampSec = v
-                sheetRebuild?.invoke()
-            }
-            sectionLabel(p, "Засыпаю примерно за")
-            optionRow(p, listOf(5, 10, 15, 20, 30), prefs.fallAsleepMin, { "$it мин" }) { v ->
-                prefs.fallAsleepMin = v
-                sheetRebuild?.invoke()
-                updateHome(true)
-            }
-            sectionLabel(p, "Отложить на")
-            optionRow(p, listOf(5, 10, 15), prefs.snoozeMin, { "$it мин" }) { v ->
-                prefs.snoozeMin = v
-                sheetRebuild?.invoke()
-            }
-            sectionLabel(p, "Записывать сон каждую ночь")
-            p.addView(D.text(this, "Для статистики: график движений будет и без умного окна. Телефон — на кровать, лучше на зарядке.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
-            optionRow(p, listOf(1, 0), if (prefs.alwaysTrack) 1 else 0, { if (it == 1) "Да" else "Нет" }) { v ->
-                prefs.alwaysTrack = v == 1
-                sheetRebuild?.invoke()
-            }
-            sectionLabel(p, "Запись храпа")
-            p.addView(D.text(this, if (prefs.snoreOn && !micGranted()) "Нужен доступ к микрофону. Звук анализируется прямо на телефоне, клипы храпа хранятся только здесь 30 ночей. Если спишь не один, предупреди партнёра."
-                else "Микрофон слушает ночью и сохраняет короткие клипы храпа. Всё остаётся на телефоне, клипы хранятся 30 ночей.", 13f, 500, D.TEXT2), D.lp(-1, -2, dp(8)))
-            optionRow(p, listOf(1, 0), if (prefs.snoreOn) 1 else 0, { if (it == 1) "Да" else "Нет" }) { v ->
-                prefs.snoreOn = v == 1
-                if (v == 1 && !micGranted()) {
-                    if (!prefs.askedMic || shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
-                        prefs.askedMic = true
-                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3)
-                    } else openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                }
-                sheetRebuild?.invoke()
-            }
-            sectionLabel(p, "Проверка")
-            p.addView(D.ghostButton(this, "Тестовый звонок через 15 секунд") { startTest() }, D.lp(-1, -2, dp(12)))
-            p.addView(D.ghostButton(this, "Разрешения") {
-                closeSheet(immediate = true)
-                forceOnboarding = true
-                route()
-            }, D.lp(-1, -2, dp(10)))
-            val version = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
-            p.addView(D.text(this, "Биоритм $version", 12f, 500, D.TEXT3).apply { gravity = Gravity.CENTER }, D.lp(-1, -2, dp(18)))
+            else -> p.addView(D.primaryButton(this, "Подключить часы") { requestHealth() }, D.lp(-1, dp(52), dp(4)))
         }
     }
 

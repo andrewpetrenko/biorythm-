@@ -868,7 +868,7 @@ class NightChartView(ctx: Context) : View(ctx) {
 // Иконки, нарисованные кодом
 // ======================================================================
 class IconView(ctx: Context, private val kind: Kind, private val color: Int = Color.WHITE) : View(ctx) {
-    enum class Kind { GEAR, CLOSE, CHEVRON, CHECK, BACK, MOON_SMALL, PLAY, PAUSE, SUN }
+    enum class Kind { GEAR, CLOSE, CHEVRON, CHECK, BACK, MOON_SMALL, PLAY, PAUSE, SUN, BELL, MIC, WATCH }
     private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * d; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
@@ -922,6 +922,33 @@ class IconView(ctx: Context, private val kind: Kind, private val color: Int = Co
                 c.drawRoundRect(RectF(cx - s * 0.5f, cy - s * 0.55f, cx - s * 0.15f, cy + s * 0.55f), 2f * d, 2f * d, p)
                 c.drawRoundRect(RectF(cx + s * 0.15f, cy - s * 0.55f, cx + s * 0.5f, cy + s * 0.55f), 2f * d, 2f * d, p)
                 p.style = Paint.Style.STROKE
+            }
+            Kind.BELL -> {
+                val b = Path().apply {
+                    moveTo(cx - s * 0.6f, cy + s * 0.4f)
+                    lineTo(cx + s * 0.6f, cy + s * 0.4f)
+                    quadTo(cx + s * 0.42f, cy + s * 0.15f, cx + s * 0.45f, cy - s * 0.1f)
+                    quadTo(cx + s * 0.42f, cy - s * 0.7f, cx, cy - s * 0.72f)
+                    quadTo(cx - s * 0.42f, cy - s * 0.7f, cx - s * 0.45f, cy - s * 0.1f)
+                    quadTo(cx - s * 0.42f, cy + s * 0.15f, cx - s * 0.6f, cy + s * 0.4f)
+                    close()
+                }
+                c.drawPath(b, p)
+                c.drawLine(cx - s * 0.15f, cy + s * 0.65f, cx + s * 0.15f, cy + s * 0.65f, p)
+            }
+            Kind.MIC -> {
+                c.drawRoundRect(RectF(cx - s * 0.25f, cy - s * 0.75f, cx + s * 0.25f, cy + s * 0.15f), s * 0.25f, s * 0.25f, p)
+                c.drawArc(RectF(cx - s * 0.5f, cy - s * 0.4f, cx + s * 0.5f, cy + s * 0.45f), 0f, 180f, false, p)
+                c.drawLine(cx, cy + s * 0.45f, cx, cy + s * 0.75f, p)
+            }
+            Kind.WATCH -> {
+                c.drawRoundRect(RectF(cx - s * 0.42f, cy - s * 0.42f, cx + s * 0.42f, cy + s * 0.42f), s * 0.16f, s * 0.16f, p)
+                c.drawLine(cx - s * 0.22f, cy - s * 0.42f, cx - s * 0.22f, cy - s * 0.8f, p)
+                c.drawLine(cx + s * 0.22f, cy - s * 0.42f, cx + s * 0.22f, cy - s * 0.8f, p)
+                c.drawLine(cx - s * 0.22f, cy + s * 0.42f, cx - s * 0.22f, cy + s * 0.8f, p)
+                c.drawLine(cx + s * 0.22f, cy + s * 0.42f, cx + s * 0.22f, cy + s * 0.8f, p)
+                c.drawLine(cx, cy, cx, cy - s * 0.2f, p)
+                c.drawLine(cx, cy, cx + s * 0.15f, cy + s * 0.1f, p)
             }
             Kind.SUN -> {
                 p.style = Paint.Style.FILL
