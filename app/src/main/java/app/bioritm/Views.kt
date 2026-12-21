@@ -698,7 +698,7 @@ class SunriseView(ctx: Context) : View(ctx) {
 // ======================================================================
 // «Проведи, чтобы выключить»
 // ======================================================================
-class SlideToConfirmView(ctx: Context, private val label: String, private val onConfirm: () -> Unit) : View(ctx) {
+class SlideToConfirmView(ctx: Context, private val label: String, private val bright: Boolean = false, private val onConfirm: () -> Unit) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val trackP = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f * d; color = D.withAlpha(Color.WHITE, 0.3f) }
@@ -718,17 +718,23 @@ class SlideToConfirmView(ctx: Context, private val label: String, private val on
     override fun onDraw(c: Canvas) {
         val h = height.toFloat(); val w = width.toFloat()
         rect.set(0f, 0f, w, h)
-        trackP.color = D.withAlpha(Color.WHITE, 0.16f)
-        c.drawRoundRect(rect, h / 2f, h / 2f, trackP)
-        c.drawRoundRect(rect, h / 2f, h / 2f, strokeP)
+        if (bright) {
+            trackP.shader = LinearGradient(0f, 0f, w, 0f, D.LAVENDER, D.GOLD, Shader.TileMode.CLAMP)
+            c.drawRoundRect(rect, h / 2f, h / 2f, trackP)
+        } else {
+            trackP.color = D.withAlpha(Color.WHITE, 0.16f)
+            c.drawRoundRect(rect, h / 2f, h / 2f, trackP)
+            c.drawRoundRect(rect, h / 2f, h / 2f, strokeP)
+        }
 
         // Текст с бегущим бликом
         val progress = if (maxX() > 0) knobX / maxX() else 0f
         txt.textSize = 16f * d
         val t = (SystemClock.uptimeMillis() % 2200L) / 2200f
         val sx = -w * 0.3f + t * w * 1.6f
+        val tc = if (bright) D.INK else Color.WHITE
         txt.shader = LinearGradient(sx - 90f * d, 0f, sx + 90f * d, 0f,
-            intArrayOf(D.withAlpha(Color.WHITE, 0.55f), Color.WHITE, D.withAlpha(Color.WHITE, 0.55f)),
+            intArrayOf(D.withAlpha(tc, 0.6f), tc, D.withAlpha(tc, 0.6f)),
             floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
         txt.alpha = ((1f - progress * 1.6f).coerceIn(0f, 1f) * 255).toInt()
         c.drawText(label, w / 2f + knobR(), h / 2f + 6f * d, txt)
@@ -1121,5 +1127,32 @@ class SheetPanel(
             }
         }
         return super.onTouchEvent(e)
+    }
+}
+
+
+// ======================================================================
+// Тёмный экран звонка: почти чёрный, с едва заметным тёплым свечением снизу
+// ======================================================================
+class DarkDawnView(ctx: Context) : View(ctx) {
+    private val start = SystemClock.uptimeMillis()
+    var durationSec = 60f
+    private val bg = Paint()
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        val p = ((SystemClock.uptimeMillis() - start) / 1000f / durationSec).coerceIn(0f, 1f)
+        bg.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(Color.BLACK, Color.parseColor("#05060F"), Color.parseColor("#0C0A1A")),
+            floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, h, bg)
+        val t = SystemClock.uptimeMillis() / 1000f
+        val breath = 0.5f + 0.5f * sin(t * 1.2f)
+        val a = 0.06f + 0.14f * D.EASE_IN_OUT.getInterpolation(p) + 0.03f * breath
+        glow.shader = RadialGradient(w / 2f, h * 1.05f, w * 0.95f,
+            intArrayOf(D.withAlpha(Color.parseColor("#FF9A55"), a), D.withAlpha(Color.parseColor("#7A3E6B"), a * 0.4f), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+        c.drawRect(0f, h * 0.3f, w, h, glow)
+        postInvalidateDelayed(50L)
     }
 }

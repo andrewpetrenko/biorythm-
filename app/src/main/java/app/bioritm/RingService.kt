@@ -58,7 +58,7 @@ class RingService : Service() {
             val t = ((System.currentTimeMillis() - rampStart).toFloat() / rampMs).coerceIn(0f, 1f)
             volume = 0.03f + 0.97f * Math.pow(t.toDouble(), 1.6).toFloat()
             try { player?.setVolume(volume, volume) } catch (_: Exception) {}
-            val stage = when { t < 0.34f -> 0; t < 0.67f -> 1; else -> 2 }
+            val stage = (t * 9f).toInt().coerceAtMost(9)       // 10 ступеней нарастания
             if (stage != vibStage) applyVibration(stage)
             if (t < 1f) handler.postDelayed(this, 500L)
         }
@@ -163,26 +163,25 @@ class RingService : Service() {
             getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         }
         vibrator = v
-        applyVibration(if (rampMs > 0) 0 else 2)
+        applyVibration(if (rampMs > 0) 0 else 9)
     }
 
-    /** Ступень вибрации: 0 — мягкие короткие импульсы, 2 — сильные длинные. */
+    /**
+     * Ступень вибрации 0..9: от коротких редких толчков (80 мс раз в 3 с)
+     * до длинных частых (900 мс с паузой 250 мс). Сила растёт вместе с ними.
+     */
     private fun applyVibration(stage: Int) {
         vibStage = stage
         val v = vibrator ?: return
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+        val f = stage / 9f
+        val on = (80 + (900 - 80) * f * f).toLong()             // длительность растёт ускоряясь
+        val off = (3000 - (3000 - 250) * f).toLong()             // паузы сокращаются равномерно
+        val amp = (60 + (255 - 60) * f).toInt().coerceIn(1, 255)
         val effect = if (v.hasAmplitudeControl()) {
-            when (stage) {
-                0 -> VibrationEffect.createWaveform(longArrayOf(0, 250, 1500), intArrayOf(0, 70, 0), 0)
-                1 -> VibrationEffect.createWaveform(longArrayOf(0, 450, 900), intArrayOf(0, 150, 0), 0)
-                else -> VibrationEffect.createWaveform(longArrayOf(0, 700, 600), intArrayOf(0, 255, 0), 0)
-            }
+            VibrationEffect.createWaveform(longArrayOf(0, on, off), intArrayOf(0, amp, 0), 0)
         } else {
-            when (stage) {
-                0 -> VibrationEffect.createWaveform(longArrayOf(0, 200, 1500), 0)
-                1 -> VibrationEffect.createWaveform(longArrayOf(0, 400, 900), 0)
-                else -> VibrationEffect.createWaveform(longArrayOf(0, 700, 600), 0)
-            }
+            VibrationEffect.createWaveform(longArrayOf(0, on, off), 0)
         }
         try {
             v.cancel()
