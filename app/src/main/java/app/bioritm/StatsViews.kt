@@ -48,6 +48,7 @@ private fun moodColor(m: Int?): Int = when (m) {
 // ======================================================================
 class DurationBarsView(ctx: Context) : View(ctx) {
     var onNight: ((Night) -> Unit)? = null
+    var onEmpty: (() -> Unit)? = null
     private val d = ctx.resources.displayMetrics.density
     private var slots: Array<Night?> = arrayOfNulls(7)
     private var days = 7
@@ -118,7 +119,8 @@ class DurationBarsView(ctx: Context) : View(ctx) {
         if (e.actionMasked == MotionEvent.ACTION_UP) {
             val slotW = (width - 4f * d) / days
             val i = ((e.x - 2f * d) / slotW).toInt().coerceIn(0, days - 1)
-            slots[i]?.let { performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); onNight?.invoke(it) }
+            val n = slots[i]
+            if (n != null) { performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); onNight?.invoke(n) } else onEmpty?.invoke()
             return true
         }
         return super.onTouchEvent(e)

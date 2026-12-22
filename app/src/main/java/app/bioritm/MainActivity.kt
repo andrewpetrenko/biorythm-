@@ -45,7 +45,6 @@ class MainActivity : Activity() {
 
     // Главный экран
     private var dial: WakeDialView? = null
-    private var wave: CycleWaveView? = null
     private var chipsRow: LinearLayout? = null
     private var waveHint: TextView? = null
     private var bedLabel: TextView? = null
@@ -499,20 +498,30 @@ class MainActivity : Activity() {
         chipsRow = chips
         col.addView(chips, D.lp(-1, -2, dp(8)))
 
-        // Волна сна
+        // Неделя сна: превью статистики
         val card = D.vertical(this).apply {
             background = D.glass(this@MainActivity, 22f, 0.08f, 0.12f)
             setPadding(dp(16), dp(12), dp(16), dp(8))
+            D.pressable(this, 0.98f)
+            setOnClickListener { show(Screen.STATS, 1) }
         }
         val cardHead = D.horizontal(this)
-        cardHead.addView(D.text(this, "Ночь по циклам", 14f, 700), LinearLayout.LayoutParams(0, -2, 1f))
-        val hint = D.text(this, "цикл ≈ 90 мин", 12f, 600, D.TEXT3)
-        waveHint = hint
-        cardHead.addView(hint)
+        cardHead.addView(D.text(this, "Сон за неделю", 14f, 700), LinearLayout.LayoutParams(0, -2, 1f))
+        val week = Stats.inPeriod(History.all(this), 7)
+        val avgWeek = week.map { it.sleptMin }.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
+        cardHead.addView(D.text(this, if (avgWeek > 0) "в среднем ${Fmt.duration(avgWeek)}" else "", 12f, 600, D.TEXT2))
+        cardHead.addView(IconView(this, IconView.Kind.CHEVRON, D.TEXT3), LinearLayout.LayoutParams(dp(20), dp(20)))
         card.addView(cardHead)
-        val wv = CycleWaveView(this)
-        wave = wv
-        card.addView(wv, D.lp(-1, dp(78), dp(4)))
+        if (week.isEmpty()) {
+            card.addView(D.text(this, "Здесь появятся столбики сна за неделю — после первой ночи с будильником или «Без будильника».", 12f, 500, D.TEXT3),
+                D.lp(-1, dp(78), dp(6)))
+        } else {
+            val bv = DurationBarsView(this)
+            bv.set(week, 7, prefs.cyclesSetting * 90)
+            bv.onNight = { n -> openNight(n.id) }
+            bv.onEmpty = { show(Screen.STATS, 1) }
+            card.addView(bv, D.lp(-1, dp(84), dp(6)))
+        }
         col.addView(card, D.lp(-1, -2, dp(12)))
 
         val buttons = D.horizontal(this)
@@ -617,7 +626,6 @@ class MainActivity : Activity() {
         bedValue?.setTextColor(if (late) D.DANGER else D.LAVENDER)
         wakeLabel?.text = if (prefs.windowSetting > 0) "окно с ${Fmt.hm(wakeAt - prefs.windowSetting * 60_000L)}" else "точно в срок"
         wakeValue?.text = Fmt.hm(wakeAt)
-        wave?.set(cyc, fall, "отбой ${Fmt.hm(bedAt)}", "подъём ${Fmt.hm(wakeAt)}")
 
         cta?.text = "Будильник ${Fmt.hm(wakeAt)}"
     }
