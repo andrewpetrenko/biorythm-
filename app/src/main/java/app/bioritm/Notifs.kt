@@ -55,6 +55,8 @@ object Notifs {
         val cancel = PendingIntent.getBroadcast(ctx, 31,
             Intent(ctx, AlarmReceiver::class.java).setAction(AlarmScheduler.ACTION_CANCEL), flags)
         val icon = Icon.createWithResource(ctx, android.R.drawable.ic_lock_idle_alarm)
+        val wakeEarly = PendingIntent.getActivity(ctx, 33,
+            Intent(ctx, MainActivity::class.java).setAction(ACTION_WAKE).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
         return Notification.Builder(ctx, CH_TRACK)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
@@ -68,6 +70,7 @@ object Notifs {
             .setCategory(Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open)
+            .addAction(Notification.Action.Builder(icon, "Проснулся", wakeEarly).build())
             .addAction(Notification.Action.Builder(icon, "Отменить будильник", cancel).build())
             .build()
     }

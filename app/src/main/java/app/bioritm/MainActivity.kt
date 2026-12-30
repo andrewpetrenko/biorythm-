@@ -143,6 +143,10 @@ class MainActivity : Activity() {
                 show(Screen.MORNING)
                 return
             }
+            if (alarmActive() && !RingService.isRinging) {
+                wakeEarly()
+                return
+            }
         }
         if (!RingService.isRinging && !SleepTrackService.running) Notifs.showStatus(this)
         route()
@@ -693,7 +697,7 @@ class MainActivity : Activity() {
         val cancelBtn = D.ghostButton(this, "Отменить", D.DANGER) {
             AlertDialog.Builder(this)
                 .setTitle("Отменить будильник?")
-                .setMessage("Будильник на ${Fmt.hm(prefs.nextFireAt)} будет снят.")
+                .setMessage("Будильник на ${Fmt.hm(prefs.nextFireAt)} будет снят, а ночь не сохранится. Если уже проснулся — нажми «Проснулся».")
                 .setPositiveButton("Отменить") { _, _ ->
                     AlarmScheduler.cancel(this)
                     prefs.pendingMorning = false
@@ -720,9 +724,11 @@ class MainActivity : Activity() {
         col.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(22) })
         col.addView(hint, D.lp(-1, -2, dp(18)))
         col.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
-        col.addView(buttons, D.lp(-1, -2))
+        val wakeBtn = D.primaryButton(this, "Проснулся") { wakeEarly() }
+        col.addView(wakeBtn, D.lp(-1, dp(60)))
+        col.addView(buttons, D.lp(-1, -2, dp(12)))
 
-        D.staggerIn(this, listOf<View>(moon, clock, alarmLine, countdown, pill, hint, buttons), 120L, 80L)
+        D.staggerIn(this, listOf<View>(moon, clock, alarmLine, countdown, pill, hint, wakeBtn, buttons), 120L, 80L)
 
         startTicker(1_000L) {
             if (!alarmActive()) {
@@ -816,11 +822,12 @@ class MainActivity : Activity() {
         stats.addView(stat("Встал", Fmt.hm(dismissed)), LinearLayout.LayoutParams(0, -2, 1f))
         stats.addView(stat("Циклов ≈", if (sleptMin > 0) "${Math.round(sleptMin / 90.0)}" else "—"), LinearLayout.LayoutParams(0, -2, 1f))
         sleepCard.addView(stats, D.lp(-1, -2, dp(14)))
-        if (prefs.mSmart && prefs.mPlannedWake > dismissed) {
+        if (prefs.mPlannedWake > dismissed) {
             val early = ((prefs.mPlannedWake - dismissed) / 60_000L).toInt()
             if (early > 0) {
-                sleepCard.addView(D.text(this, "Умное окно поймало лёгкий сон и разбудило на ${Fmt.duration(early)} раньше", 14f, 600, D.GOLD),
-                    D.lp(-1, -2, dp(14)))
+                val txt = if (prefs.mSmart) "Умное окно поймало лёгкий сон и разбудило на ${Fmt.duration(early)} раньше"
+                else "Проснулся сам за ${Fmt.duration(early)} до будильника"
+                sleepCard.addView(D.text(this, txt, 14f, 600, D.GOLD), D.lp(-1, -2, dp(14)))
             }
         }
         val snoreArr = prefs.snoreMinutesArr()
@@ -1933,6 +1940,14 @@ class MainActivity : Activity() {
         addView(head)
         addView(D.text(this@MainActivity, Fmt.duration(min), 15f, 700), D.lp(-2, -2, dp(4)))
         addView(D.text(this@MainActivity, "${Math.round(min * 100.0 / total)}%", 12f, 600, D.TEXT3), D.lp(-2, -2, dp(2)))
+    }
+
+    /** Проснулся раньше будильника: снять его, сохранить ночь, показать утро. */
+    private fun wakeEarly() {
+        val test = prefs.isTest
+        AlarmScheduler.wakeEarly(this)
+        root.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        show(if (test) Screen.HOME else Screen.MORNING)
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

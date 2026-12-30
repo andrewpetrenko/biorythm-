@@ -102,6 +102,20 @@ object AlarmScheduler {
         SleepTrackService.start(ctx, end, end, false)
     }
 
+    /**
+     * Проснулся раньше будильника: снять будильник, сохранить ночь и запустить
+     * подтягивание данных с часов. Тестовый звонок просто отменяется.
+     */
+    fun wakeEarly(ctx: Context) {
+        val p = Prefs(ctx)
+        if (!p.isTest) {
+            p.saveMorningSnapshot(System.currentTimeMillis())
+            try { History.add(ctx, History.fromPrefs(p)) } catch (_: Exception) {}
+            HcSync.schedule(ctx, p.mDismissedAt, 0, 5)
+        }
+        cancel(ctx)
+    }
+
     /** «Проснулся»: сохранить ночь (если save) и остановить запись. */
     fun finishFree(ctx: Context, save: Boolean) {
         val p = Prefs(ctx)
